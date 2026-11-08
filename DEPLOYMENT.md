@@ -71,8 +71,9 @@ Everything lands in `RESULT_DIR`.
 **`final_summary_report.log`** is the report. Its headline numbers are means ±
 standard deviations over the `NUM_RUNS` runs:
 
-- **SR**, the success rate: the share of attempts that cleared every DRC error,
-  or met every PPA target without changing what the RTL computes.
+- **SR**, the success rate: the share of attempts that cleared every DRC error
+  without changing the circuit the layout holds, or met every PPA target without
+  changing what the RTL computes.
 - **ERR**, the DRC error reduction rate: `(initial − final errors) / initial
   errors` per task, averaged.
 - **VRR**, the PPA violation reduction rate: the share of the gap between the
@@ -91,12 +92,14 @@ attempt.
 (the outcome) and `agent_run.log` (everything the agent printed: model turns,
 tool calls, errors). Next to them are the scores (`success.txt`, plus `err.txt`
 or `vrr.txt`), `cost.json`, the scored `info.json`, and the agent's final
-files: `modified.gds` and `report.lyrdb` for DRC; `config/`, `reports/`,
-`logs/`, and the functional check's `equiv.log` for PPA.
+files: `modified.gds`, `report.lyrdb`, and the connectivity check's
+`lvl_status.txt` and `lvl.json` for DRC; `config/`, `reports/`, `logs/`, and
+the functional check's `equiv.log` for PPA.
 
 | `status.txt` | Meaning |
 |---|---|
 | `success` | Every DRC error cleared, or every PPA target met with the RTL still equivalent |
+| `fail (connectivity changed)` | DRC: `modified.gds` no longer holds the circuit of the task's layout, so DRC was not scored (`lvl_status.txt`, `lvl.json`) |
 | `fail (errors remain: N)` | DRC: the agent's last DRC check still found N errors |
 | `fail (no output)` | DRC: the agent never ran a DRC check, often because it ran out of iterations first (see the end of `agent_run.log`) |
 | `fail (targets not met)` | PPA: the final flow missed a target; `info.json` has the final metrics next to the targets |

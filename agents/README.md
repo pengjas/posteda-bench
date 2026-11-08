@@ -51,7 +51,9 @@ behind:
   `OR_IMAGE`. `PYTHONPATH` includes the repository, so `agents.*` imports
   work.
 - **Scored output**: DRC scores the final `./report.lyrdb`, which the
-  `query_drc_report` tool writes, and keeps `./modified.gds`. PPA scores
+  `query_drc_report` tool writes, after checking that `./modified.gds` still
+  holds the circuit of the task's `top_cell.gds`; an edit that opens, shorts,
+  or removes part of it fails the attempt. PPA scores
   `./reports/6_finish.rpt` and `./logs/6_report.json` from the last OpenROAD
   run and checks `./src` against the original RTL. A DRC agent never sees
   `info.json`; a PPA agent may read its targets there, and the harness

@@ -72,6 +72,15 @@ done
 
 # Path to the DRC verifier script, required for scoring repaired layouts.
 VERIFIER_SCRIPT="$REPO_ROOT/eval/drc_error_collection_eval.py"
+
+# Connectivity gate, run before DRC scoring: the agent's modified.gds must keep
+# the circuit of the task's top_cell.gds (a layout-vs-layout check, see
+# eval/lvl/lvl_check.sh). An attempt that changes it fails without DRC scoring.
+LVL_CHECK_SCRIPT="$REPO_ROOT/eval/lvl/lvl_check.sh"
+if [ ! -f "$LVL_CHECK_SCRIPT" ]; then
+    echo "Connectivity checker not found: $LVL_CHECK_SCRIPT" >&2
+    exit 1
+fi
 # ===================================================================================
 
 # --- Helper Functions ---
@@ -360,6 +369,36 @@ run_single_attempt() {
     # --- Extract fine-grained reasoning-process metrics ---
     extract_attempt_metrics "$current_attempt_log" "$current_result_dir/attempt_metrics.txt"
 
+    # --- Connectivity gate ---
+    # Compare ./modified.gds with the task's own top_cell.gds (never the sandbox
+    # copy). FAIL (exit 1) means the edit changed the circuit: the attempt fails
+    # and DRC is not scored. Every other verdict is scored on DRC as before: PASS,
+    # NA (the task layout holds no circuit to preserve), and INDETERMINATE or
+    # ERROR (exit 2, no verdict either way). The verdict is in lvl_status.txt and
+    # the details in lvl.json. Without modified.gds the layout was never edited.
+    local lvl_status_file="$current_result_dir/lvl_status.txt"
+    if [ -f "./modified.gds" ]; then
+        bash "$LVL_CHECK_SCRIPT" \
+            --golden "$task_path_abs/top_cell.gds" \
+            --modified ./modified.gds \
+            --task-dir "$task_path_abs" \
+            --out-json "$current_result_dir/lvl.json" \
+            --status-file "$lvl_status_file" \
+            --quiet > /dev/null 2>&1
+        if [ $? -eq 1 ]; then
+            echo "0" > "$success_file"
+            echo "0.0" > "$err_file"
+            echo "$relative_task_path/run$run_id: fail (connectivity changed)" > "$status_file"
+            cp ./info.json "$current_result_dir/" 2>/dev/null
+            mv ./modified.gds ./report.lyrdb ./*.png "$current_result_dir/" 2>/dev/null
+            cd "$original_script_dir"
+            rm -rf "$work_dir"
+            return 0
+        fi
+    else
+        echo "SKIP - no modified.gds, the layout was not edited" > "$lvl_status_file"
+    fi
+
     # --- Check Results ---
     local has_report="0"
     local final_errors="$init_errors"
@@ -461,7 +500,7 @@ echo "Found $grand_total_tasks tasks, for a total of $grand_total_attempts attem
 echo ""
 
 # Export shared variables
-export AGENT_SCRIPT VERIFIER_SCRIPT TEMPERATURE ITERATIONS REPO_ROOT
+export AGENT_SCRIPT VERIFIER_SCRIPT LVL_CHECK_SCRIPT TEMPERATURE ITERATIONS REPO_ROOT
 
 # Arrays to store per-run results for each level.
 # Each key -> space-separated per-run value list.
@@ -517,9 +556,12 @@ declare -A scope_llm_errors
 declare -A scope_attempts
 
 # Failure mode categorization (overall, accumulated across runs)
-# Buckets: success, no_output_recursion, no_output_complete, no_output_other,
-#          errors_remain_small (<=10), errors_remain_large (>10), tool_blocked
+# Buckets: success, connectivity_changed, no_output_recursion, no_output_complete,
+#          no_output_other, errors_remain_small (<=10), errors_remain_large (>10),
+#          tool_blocked
 declare -A failure_mode_count
+# Connectivity-gate verdicts (first word of each attempt's lvl_status.txt)
+declare -A lvl_verdict_count
 
 # Enhanced per-task lines (for individual report with tool breakdown + tokens)
 declare -a individual_detail=()
@@ -754,6 +796,8 @@ for run_id in $(seq 1 "$NUM_RUNS"); do
                 fm="unknown"
                 if [ "$success_val" == "1" ]; then
                     fm="success"
+                elif [[ "$status_line" == *"connectivity changed"* ]]; then
+                    fm="connectivity_changed"
                 elif [[ "$status_line" == *"no output"* ]]; then
                     if [ "$term_state" == "recursion_limit" ]; then
                         fm="no_output_recursion"
@@ -778,6 +822,11 @@ for run_id in $(seq 1 "$NUM_RUNS"); do
                     failure_mode_count["tool_blocked"]=$((${failure_mode_count["tool_blocked"]:-0} + 1))
                 fi
                 failure_mode_count["$fm"]=$((${failure_mode_count["$fm"]:-0} + 1))
+
+                lvl_v="-"
+                [ -f "$current_result_dir/lvl_status.txt" ] && \
+                    lvl_v=$(awk 'NR == 1 {print $1}' "$current_result_dir/lvl_status.txt")
+                lvl_verdict_count["$lvl_v"]=$((${lvl_verdict_count["$lvl_v"]:-0} + 1))
 
                 # Enhanced per-task line (includes cost if available)
                 cost_display="-"
@@ -1222,7 +1271,7 @@ done
     echo ""
     printf "%-28s %-10s %-10s\n" "Mode" "Count" "Share"
     echo "--------------------------------------------------"
-    fm_order=(success no_output_recursion no_output_complete no_output_exception no_output_other errors_remain_small errors_remain_large unknown tool_blocked)
+    fm_order=(success connectivity_changed no_output_recursion no_output_complete no_output_exception no_output_other errors_remain_small errors_remain_large unknown tool_blocked)
     for fm in "${fm_order[@]}"; do
         cnt=${failure_mode_count["$fm"]:-0}
         if [ "$total_attempts_all_runs" -gt 0 ]; then
@@ -1235,12 +1284,29 @@ done
     echo ""
     echo "Legend:"
     echo "  success              : DRC errors cleared"
+    echo "  connectivity_changed : modified GDS no longer holds the task's circuit (not DRC-scored)"
     echo "  no_output_recursion  : agent hit iteration limit without producing a GDS"
     echo "  no_output_complete   : agent stopped (complete) without producing a GDS"
     echo "  no_output_exception  : agent crashed before producing a GDS"
     echo "  errors_remain_small  : modified GDS, residual DRC errors <= 10"
     echo "  errors_remain_large  : modified GDS, residual DRC errors > 10 (often made it worse)"
     echo "  tool_blocked         : overlay count — any failure where a tool timed out or raised"
+    echo ""
+
+    echo "Connectivity gate (eval/lvl/lvl_check.sh, modified.gds vs the task's top_cell.gds):"
+    printf "%-28s %-10s\n" "Verdict" "Count"
+    echo "--------------------------------------"
+    for v in PASS NA FAIL INDETERMINATE ERROR SKIP -; do
+        printf "%-28s %-10d\n" "$v" "${lvl_verdict_count["$v"]:-0}"
+    done
+    echo ""
+    echo "  PASS          : circuit kept; scored on DRC"
+    echo "  NA            : the task layout holds no circuit; scored on DRC"
+    echo "  FAIL          : circuit changed; the attempt fails (connectivity_changed)"
+    echo "  INDETERMINATE : the check could not decide (e.g. timeout); scored on DRC"
+    echo "  ERROR         : the check could not run; scored on DRC"
+    echo "  SKIP          : no modified.gds, the layout was never edited"
+    echo "  -             : no verdict recorded (an attempt scored before the gate existed)"
     echo ""
 
     # Failure statistics by error type
