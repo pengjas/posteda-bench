@@ -96,10 +96,22 @@ files: `modified.gds`, `report.lyrdb`, and the connectivity check's
 `lvl_status.txt` and `lvl.json` for DRC; `config/`, `reports/`, `logs/`, and
 the functional check's `equiv.log` for PPA.
 
+DRC scoring requires the conservative screen in `eval/connectivity_gate.py`.
+It enforces all three LVL tiers, including the device comparison on hierarchical
+layouts, and rejects errors, timeouts, incomplete evidence, and unresolved
+connectivity warnings. The twenty circuit-free `drc_essential/L1/q1`–`q20`
+tasks may receive a separate geometry-only `NA` acceptance; this is not a circuit
+equivalence pass. If the agent produces no `modified.gds`, its sandbox copy of
+`top_cell.gds` is checked against the reference, including any in-place edits.
+The checker runs in a separate temporary directory with fixed extraction-policy
+settings. The screen is a research check, not signoff LVS. Use a new result
+directory to evaluate with this policy; existing saved attempts are not rescored
+automatically.
+
 | `status.txt` | Meaning |
 |---|---|
 | `success` | Every DRC error cleared, or every PPA target met with the RTL still equivalent |
-| `fail (connectivity changed)` | DRC: `modified.gds` no longer holds the circuit of the task's layout, so DRC was not scored (`lvl_status.txt`, `lvl.json`) |
+| `fail (connectivity unverified or rejected, exit N)` | DRC: the connectivity screen found a mismatch or could not establish acceptance, so DRC was not scored (`lvl_status.txt`, `lvl.json`, `connectivity_gate.log`) |
 | `fail (errors remain: N)` | DRC: the agent's last DRC check still found N errors |
 | `fail (no output)` | DRC: the agent never ran a DRC check, often because it ran out of iterations first (see the end of `agent_run.log`) |
 | `fail (targets not met)` | PPA: the final flow missed a target; `info.json` has the final metrics next to the targets |

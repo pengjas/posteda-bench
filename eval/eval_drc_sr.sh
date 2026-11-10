@@ -73,10 +73,9 @@ done
 # Path to the DRC verifier script, required for scoring repaired layouts.
 VERIFIER_SCRIPT="$REPO_ROOT/eval/drc_error_collection_eval.py"
 
-# Connectivity gate, run before DRC scoring: the agent's modified.gds must keep
-# the circuit of the task's top_cell.gds (a layout-vs-layout check, see
-# eval/lvl/lvl_check.sh). An attempt that changes it fails without DRC scoring.
-LVL_CHECK_SCRIPT="$REPO_ROOT/eval/lvl/lvl_check.sh"
+# Conservative connectivity gate, run before DRC scoring. The adapter enforces
+# all LVL tiers and rejects incomplete checks as well as detected mismatches.
+LVL_CHECK_SCRIPT="$REPO_ROOT/eval/connectivity_gate.py"
 if [ ! -f "$LVL_CHECK_SCRIPT" ]; then
     echo "Connectivity checker not found: $LVL_CHECK_SCRIPT" >&2
     exit 1
@@ -369,34 +368,34 @@ run_single_attempt() {
     # --- Extract fine-grained reasoning-process metrics ---
     extract_attempt_metrics "$current_attempt_log" "$current_result_dir/attempt_metrics.txt"
 
-    # --- Connectivity gate ---
-    # Compare ./modified.gds with the task's own top_cell.gds (never the sandbox
-    # copy). FAIL (exit 1) means the edit changed the circuit: the attempt fails
-    # and DRC is not scored. Every other verdict is scored on DRC as before: PASS,
-    # NA (the task layout holds no circuit to preserve), and INDETERMINATE or
-    # ERROR (exit 2, no verdict either way). The verdict is in lvl_status.txt and
-    # the details in lvl.json. Without modified.gds the layout was never edited.
+    # --- Conservative connectivity gate ---
+    # Require completed device/connectivity checks against the task reference.
+    # Only the twenty declared circuit-free Essential L1 tasks can accept NA;
+    # the adapter still requires their reference geometry checks to pass.
     local lvl_status_file="$current_result_dir/lvl_status.txt"
-    if [ -f "./modified.gds" ]; then
-        bash "$LVL_CHECK_SCRIPT" \
-            --golden "$task_path_abs/top_cell.gds" \
-            --modified ./modified.gds \
-            --task-dir "$task_path_abs" \
-            --out-json "$current_result_dir/lvl.json" \
-            --status-file "$lvl_status_file" \
-            --quiet > /dev/null 2>&1
-        if [ $? -eq 1 ]; then
-            echo "0" > "$success_file"
-            echo "0.0" > "$err_file"
-            echo "$relative_task_path/run$run_id: fail (connectivity changed)" > "$status_file"
-            cp ./info.json "$current_result_dir/" 2>/dev/null
-            mv ./modified.gds ./report.lyrdb ./*.png "$current_result_dir/" 2>/dev/null
-            cd "$original_script_dir"
-            rm -rf "$work_dir"
-            return 0
-        fi
-    else
-        echo "SKIP - no modified.gds, the layout was not edited" > "$lvl_status_file"
+    local final_gds="./modified.gds"
+    [ -f "$final_gds" ] || final_gds="./top_cell.gds"
+    local na_args=()
+    if [[ "$relative_task_path" =~ ^drc_essential/L1/q([1-9]|1[0-9]|20)$ ]]; then
+        na_args=(--allow-na)
+    fi
+    python3 -I "$LVL_CHECK_SCRIPT" \
+        --golden "$task_path_abs/top_cell.gds" \
+        --modified "$final_gds" \
+        --task-dir "$task_path_abs" \
+        --out-json "$current_result_dir/lvl.json" \
+        --status-file "$lvl_status_file" \
+        "${na_args[@]}" --quiet > "$current_result_dir/connectivity_gate.log" 2>&1
+    local lvl_rc=$?
+    if [ "$lvl_rc" -ne 0 ] && ! { [ "$lvl_rc" -eq 4 ] && [ "${#na_args[@]}" -gt 0 ]; }; then
+        echo "0" > "$success_file"
+        echo "0.0" > "$err_file"
+        echo "$relative_task_path/run$run_id: fail (connectivity unverified or rejected, exit $lvl_rc)" > "$status_file"
+        cp ./info.json "$current_result_dir/" 2>/dev/null
+        mv ./modified.gds ./report.lyrdb ./*.png "$current_result_dir/" 2>/dev/null
+        cd "$original_script_dir"
+        rm -rf "$work_dir"
+        return 0
     fi
 
     # --- Check Results ---
