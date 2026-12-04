@@ -555,7 +555,7 @@ declare -A scope_llm_errors
 declare -A scope_attempts
 
 # Failure mode categorization (overall, accumulated across runs)
-# Buckets: success, connectivity_changed, no_output_recursion, no_output_complete,
+# Buckets: success, connectivity_rejected, no_output_recursion, no_output_complete,
 #          no_output_other, errors_remain_small (<=10), errors_remain_large (>10),
 #          tool_blocked
 declare -A failure_mode_count
@@ -795,8 +795,10 @@ for run_id in $(seq 1 "$NUM_RUNS"); do
                 fm="unknown"
                 if [ "$success_val" == "1" ]; then
                     fm="success"
-                elif [[ "$status_line" == *"connectivity changed"* ]]; then
-                    fm="connectivity_changed"
+                elif [[ "$status_line" == *"connectivity unverified or rejected"* \
+                     || "$status_line" == *"connectivity changed"* ]]; then
+                    # The second form is the status older results recorded.
+                    fm="connectivity_rejected"
                 elif [[ "$status_line" == *"no output"* ]]; then
                     if [ "$term_state" == "recursion_limit" ]; then
                         fm="no_output_recursion"
@@ -1270,7 +1272,7 @@ done
     echo ""
     printf "%-28s %-10s %-10s\n" "Mode" "Count" "Share"
     echo "--------------------------------------------------"
-    fm_order=(success connectivity_changed no_output_recursion no_output_complete no_output_exception no_output_other errors_remain_small errors_remain_large unknown tool_blocked)
+    fm_order=(success connectivity_rejected no_output_recursion no_output_complete no_output_exception no_output_other errors_remain_small errors_remain_large unknown tool_blocked)
     for fm in "${fm_order[@]}"; do
         cnt=${failure_mode_count["$fm"]:-0}
         if [ "$total_attempts_all_runs" -gt 0 ]; then
@@ -1282,30 +1284,31 @@ done
     done
     echo ""
     echo "Legend:"
-    echo "  success              : DRC errors cleared"
-    echo "  connectivity_changed : modified GDS no longer holds the task's circuit (not DRC-scored)"
-    echo "  no_output_recursion  : agent hit iteration limit without producing a GDS"
-    echo "  no_output_complete   : agent stopped (complete) without producing a GDS"
-    echo "  no_output_exception  : agent crashed before producing a GDS"
-    echo "  errors_remain_small  : modified GDS, residual DRC errors <= 10"
-    echo "  errors_remain_large  : modified GDS, residual DRC errors > 10 (often made it worse)"
-    echo "  tool_blocked         : overlay count — any failure where a tool timed out or raised"
+    echo "  success               : DRC errors cleared"
+    echo "  connectivity_rejected : connectivity gate did not pass, so DRC was not scored (see verdicts below)"
+    echo "  no_output_recursion   : agent hit iteration limit without producing a GDS"
+    echo "  no_output_complete    : agent stopped (complete) without producing a GDS"
+    echo "  no_output_exception   : agent crashed before producing a GDS"
+    echo "  errors_remain_small   : modified GDS, residual DRC errors <= 10"
+    echo "  errors_remain_large   : modified GDS, residual DRC errors > 10 (often made it worse)"
+    echo "  tool_blocked          : overlay count — any failure where a tool timed out or raised"
     echo ""
 
-    echo "Connectivity gate (eval/lvl/lvl_check.sh, modified.gds vs the task's top_cell.gds):"
+    echo "Connectivity gate (eval/connectivity_gate.py, the agent's final GDS vs the task's top_cell.gds):"
     printf "%-28s %-10s\n" "Verdict" "Count"
     echo "--------------------------------------"
     for v in PASS NA FAIL INDETERMINATE ERROR SKIP -; do
         printf "%-28s %-10d\n" "$v" "${lvl_verdict_count["$v"]:-0}"
     done
     echo ""
-    echo "  PASS          : circuit kept; scored on DRC"
-    echo "  NA            : the task layout holds no circuit; scored on DRC"
-    echo "  FAIL          : circuit changed; the attempt fails (connectivity_changed)"
-    echo "  INDETERMINATE : the check could not decide (e.g. timeout); scored on DRC"
-    echo "  ERROR         : the check could not run; scored on DRC"
-    echo "  SKIP          : no modified.gds, the layout was never edited"
-    echo "  -             : no verdict recorded (an attempt scored before the gate existed)"
+    echo "  PASS          : no circuit mismatch found; scored on DRC"
+    echo "  NA            : the task layout holds no circuit; scored on DRC for drc_essential/L1/q1-q20,"
+    echo "                  otherwise the attempt fails (connectivity_rejected)"
+    echo "  FAIL          : circuit changed; the attempt fails (connectivity_rejected)"
+    echo "  INDETERMINATE : the check could not decide (e.g. timeout); the attempt fails (connectivity_rejected)"
+    echo "  ERROR         : the check could not run; the attempt fails (connectivity_rejected)"
+    echo "  SKIP          : older results only: no modified.gds, so the gate did not run"
+    echo "  -             : no verdict recorded (the attempt stopped before the gate, or predates it)"
     echo ""
 
     # Failure statistics by error type
