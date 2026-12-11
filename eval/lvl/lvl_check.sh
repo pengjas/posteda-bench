@@ -14,7 +14,7 @@
 #                [--tiers 1,2]          # default 1,2,3
 #                [--out-json <path>]    # default ./lvl.json
 #                [--status-file <path>] # default: <out-json dir>/lvl_status.txt
-#                [--timeout <sec>]      # default 1800
+#                [--timeout <sec>]      # default 3600
 #                [--quiet]
 #
 # Exit codes (house style, cf. eval/equiv/check_equiv.sh):
@@ -52,7 +52,7 @@ SUMMARIZE="${LVL_SUMMARIZE:-$HERE/lvl_summarize.py}"
 KLAYOUT="${KLAYOUT:-klayout}"
 
 GOLDEN=""; MODIFIED=""; TASK_DIR=""; TIERS="${TIERS:-1,2,3}"
-OUT_JSON=""; STATUS_FILE=""; TIMEOUT_S="${LVL_TIMEOUT:-1800}"; QUIET=0
+OUT_JSON=""; STATUS_FILE=""; TIMEOUT_S="${LVL_TIMEOUT:-3600}"; QUIET=0
 
 usage() {
     sed -n '3,45p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2

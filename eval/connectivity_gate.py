@@ -18,7 +18,7 @@ POLICY_ENV = {
     'T3_ENFORCE': 'always', 'TIERS': '1,2,3', 'QUANT_NM': '2',
     'STRICT_FILL': '0', 'T1_MOVE_IS_FAIL': '0', 'AREA_KEEP': '0.5',
     'CENSUS_AREA_TOL': '0.25', 'CENSUS_AREA_WARN': '0.02',
-    'T3_MAX_INST': '100000', 'T3_MAX_DEV': '20000', 'T0_MAX_INST': '300000',
+    'T3_MAX_INST': '3000000', 'T3_MAX_DEV': '20000', 'T0_MAX_INST': '300000',
     'SD_CONTACT': 'sdt', 'LINK_SDT_V0': '0', 'ALLOW_MULTI_TOP': '0',
 }
 
@@ -108,7 +108,7 @@ def main():
     for n in ['golden','modified','out-json','status-file']:p.add_argument('--'+n,required=True)
     p.add_argument('--task-dir',default='')
     p.add_argument('--allow-na',action='store_true')
-    p.add_argument('--timeout',type=int,default=1800)
+    p.add_argument('--timeout',type=int,default=3600)
     p.add_argument('--quiet',action='store_true')
     a=p.parse_args()
     out=Path(a.out_json).resolve();out.parent.mkdir(parents=True,exist_ok=True)

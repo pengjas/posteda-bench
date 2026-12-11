@@ -32,7 +32,7 @@
 # Environment (defaults in brackets):
 #   GOLD GATE OUT TIERS[1,2,3] THREADS[4] QUANT_NM[2] STRICT_FILL[0]
 #   TOP_CELL[]  T1_MOVE_IS_FAIL[0]  AREA_KEEP[0.5]  CENSUS_AREA_TOL[0.25]
-#   CENSUS_AREA_WARN[0.02]  T3_ENFORCE[auto]  T3_MAX_INST[100000]  T3_MAX_DEV[20000]
+#   CENSUS_AREA_WARN[0.02]  T3_ENFORCE[auto]  T3_MAX_INST[3000000]  T3_MAX_DEV[20000]
 #   T0_MAX_INST[300000]  SD_CONTACT[sdt]  LINK_SDT_V0[0]
 import pya, os, sys, json, time, re
 from collections import Counter, defaultdict
@@ -51,7 +51,7 @@ AREA_KEEP   = float(os.environ.get("AREA_KEEP", "0.5"))          # tier 0 per-la
 CEN_FAIL    = float(os.environ.get("CENSUS_AREA_TOL", "0.25"))   # census area: hard fail above
 CEN_WARN    = float(os.environ.get("CENSUS_AREA_WARN", "0.02"))  # census area: warn above
 T3_ENFORCE  = os.environ.get("T3_ENFORCE", "auto").lower()
-T3_MAX_INST = int(os.environ.get("T3_MAX_INST", "100000"))
+T3_MAX_INST = int(os.environ.get("T3_MAX_INST", "3000000"))   # largest task: 2,733,240
 T3_MAX_DEV  = int(os.environ.get("T3_MAX_DEV", "20000"))
 T0_MAX_INST = int(os.environ.get("T0_MAX_INST", "300000"))
 WANT_TOP    = os.environ.get("TOP_CELL", "")
@@ -98,8 +98,12 @@ LINKS = [("lisd","sdt"),("lig","v0"),("lisd","v0"),("lig","lisd"),("lig","sdt"),
          ("v1","m2"),("m2","v2"),("v2","m3"),("m3","v3"),("v3","m4"),("m4","v4"),
          ("v4","m5"),("m5","v5"),("v5","m6"),("m6","v6"),("v6","m7"),("m7","v7"),
          ("v7","m8"),("m8","v8"),("v8","m9"),("m9","v9")]
+# Pin (x/251) and text (x/2) labels on every metal: some tasks name their I/O pins on
+# M7 and their supplies on M8.
 TXT  = [(19,251,"m1"),(20,251,"m2"),(30,251,"m3"),(40,251,"m4"),(50,251,"m5"),(60,251,"m6"),
-        (19,2,"m1"),(20,2,"m2"),(30,2,"m3"),(40,2,"m4"),(50,2,"m5"),(60,2,"m6")]
+        (70,251,"m7"),(80,251,"m8"),(90,251,"m9"),
+        (19,2,"m1"),(20,2,"m2"),(30,2,"m3"),(40,2,"m4"),(50,2,"m5"),(60,2,"m6"),
+        (70,2,"m7"),(80,2,"m8"),(90,2,"m9")]
 # device-defining layers, censused per master inside tier 2
 DEVL = {"nwell":(1,0), "fin":(2,0), "poly":(7,0), "gcut":(10,0), "active":(11,0),
         "nselect":(12,0), "pselect":(13,0), "slvt":(97,0), "lvt":(98,0)}
@@ -247,10 +251,20 @@ def extract(gds, with_devices, want_top, cheap=False):
             for s in ("psd", "nsd"):
                 if "lisd" in R: l2n.connect(R[s], R["lisd"])
                 if "v0"  in R: l2n.connect(R[s], R["v0"])
+    # Pin shapes (x/251) are metal too: a top-level I/O pin can extend past the end of
+    # its wire, and the pin's label sits on the pin shape.
+    PIN = {}
+    for n, l, d in COND:
+        li = ly.find_layer(l, 251)
+        if n.startswith("m") and n in R and li is not None:
+            PIN[n] = l2n.make_polygon_layer(li, n + "_pin")
+            l2n.connect(PIN[n]); l2n.connect(R[n], PIN[n])
     for lay, dt, met in TXT:
         li = ly.find_layer(lay, dt)
         if li is not None and met in R:
-            l2n.connect(R[met], l2n.make_text_layer(li, "t_%d_%d" % (lay, dt)))
+            t = l2n.make_text_layer(li, "t_%d_%d" % (lay, dt))
+            l2n.connect(R[met], t)
+            if met in PIN: l2n.connect(PIN[met], t)
     l2n.extract_netlist()
     return {"ly": ly, "top": top, "ntops": ntops, "top_pick": how,
             "l2n": l2n, "nl": l2n.netlist(), "dev": devices_ok,
