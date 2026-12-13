@@ -25,6 +25,8 @@
 #                    join, instances identified by exact placement (moved ones paired to
 #                    their gold instance); per-master internal net fingerprints;
 #                    per-master invariant device census (channel/fin/implant/Vt/well).
+#                    Pin shapes (x/251) conduct so their labels reach the wire; a wire
+#                    cut under a pin shape is caught by a separate geometric check.
 # Tier 3 devices   : MOS3 extraction + per-master device counts + pya.NetlistComparer.
 #                    ENFORCED on flat layouts, ADVISORY on hierarchical ones - see the
 #                    T3 POLICY note below.
@@ -269,6 +271,43 @@ def extract(gds, with_devices, want_top, cheap=False):
     return {"ly": ly, "top": top, "ntops": ntops, "top_pick": how,
             "l2n": l2n, "nl": l2n.netlist(), "dev": devices_ok,
             "census": device_census(ly, top, cheap)}
+
+def pin_gaps(ly, top):
+    """extract() lets pin shapes (x/251) conduct so that a label on a pin reaches its
+       wire, but pins are not fabricated: a pin that spans a gap in the real metal (x/0)
+       joins wires that are physically apart.  Returns {metal: [pins touching >= 2
+       separate metal pieces, pins touching >= 3, ...]} (merged pins, flat), so the caller
+       can tell a new gap under a pin from the gaps the original layout already has
+       (drc_reasoning/L2/q4's macro pins span 18 nm gaps between the macro's wires and
+       the top-level routes)."""
+    out = {}
+    halo = int(round(1.0 / ly.dbu))                  # 1 um of metal around each pin
+    for n, l, d in COND:
+        if not n.startswith("m"): continue
+        lp = ly.find_layer(l, 251); lm = ly.find_layer(l, d)
+        if lp is None or lm is None: continue
+        pins = pya.Region(pya.RecursiveShapeIterator(ly, top, lp))
+        if pins.is_empty(): continue
+        pins.merge()
+        it = pya.RecursiveShapeIterator(ly, top, lm); it.region = pins.sized(halo)
+        metal = pya.Region(it); metal.merge()
+        levels = []
+        while len(levels) < 64:
+            r = pins.interacting(metal, len(levels) + 2)
+            if r.is_empty(): break
+            levels.append(r)
+        out[n] = levels
+    return out
+
+def new_pin_gaps(gold, gate, dbu):
+    """Pins that touch more separate metal pieces in the gate than in the gold."""
+    new = []
+    for n in sorted(gate):
+        for i, r in enumerate(gate[n]):
+            g = gold.get(n, [])
+            for p in (r - g[i] if i < len(g) else r).each():
+                new.append("%s %s" % (n, p.bbox().to_dtype(dbu)))
+    return sorted(set(new))
 
 def flat_device_census(ly, top):
     """The per-master census is blind to device-layer geometry drawn at the TOP level over
@@ -764,6 +803,15 @@ try:
         newfloat = sorted(set(dgB) - set(dgA))
         if newfloat:
             fail.append("T2 label(s) now on a net with no terminal (open): %s" % newfloat[:5])
+        # Pin shapes conduct in extract(), so a wire cut entirely inside its pin still
+        # looks connected there.  Catch it geometrically.
+        pgA = pin_gaps(lyA, topA); pgB = pin_gaps(lyB, topB)
+        pg_new = new_pin_gaps(pgA, pgB, lyB.dbu)
+        res["t2"]["pins_over_gaps_gold"] = sum(v[0].count() for v in pgA.values() if v)
+        res["t2"]["pins_over_new_gaps"] = pg_new[:10]
+        if pg_new:
+            fail.append("T2 wire(s) cut under a pin shape (pins are not fabricated, so the "
+                        "metal is open): %d pin(s), e.g. %s" % (len(pg_new), pg_new[:3]))
 
     # ---- Tier 3 : device level LVS ------------------------------------------
     if run_t3:
