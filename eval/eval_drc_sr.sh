@@ -14,9 +14,15 @@
 # - ERR (Error Reduction Rate): average error reduction across tasks
 #
 # Usage:
-#   ./eval_drc_sr.sh [CONFIG]
+#   ./eval_drc_sr.sh [CONFIG] [--rescore]
 # Every setting (agent, model, runs, tasks, result directory) comes from CONFIG,
 # by default eval_drc_config.sh next to this script.
+#
+# --rescore runs no agent. It scores every saved attempt in the result directory
+# again from the files the attempt saved (modified.gds, report.lyrdb), with the
+# current connectivity gate and DRC count, then prints the summary. Use it after
+# the gate changes. Each attempt's first recorded verdict is kept in its
+# pre_rescore/ folder. Attempts not run yet are left out.
 #
 # Dependencies:
 # - bash (v5.1+ for 'wait -n -p'), python3, jq, bc, tput, realpath, basename
@@ -30,10 +36,18 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # CONFIGURATION - loaded from the config file; edit that file, not this script
 # ===================================================================================
 
-CONFIG_FILE="${1:-$SCRIPT_DIR/eval_drc_config.sh}"
+RESCORE=0
+positional=()
+for arg in "$@"; do
+    case "$arg" in
+        --rescore) RESCORE=1 ;;
+        *) positional+=("$arg") ;;
+    esac
+done
+CONFIG_FILE="${positional[0]:-$SCRIPT_DIR/eval_drc_config.sh}"
 if [ ! -f "$CONFIG_FILE" ]; then
     echo "Config file not found: $CONFIG_FILE" >&2
-    echo "Usage: $0 [CONFIG]   (default: $SCRIPT_DIR/eval_drc_config.sh)" >&2
+    echo "Usage: $0 [CONFIG] [--rescore]   (default CONFIG: $SCRIPT_DIR/eval_drc_config.sh)" >&2
     exit 1
 fi
 CONFIG_FILE="$(realpath "$CONFIG_FILE")"
@@ -273,6 +287,139 @@ extract_attempt_metrics() {
     } > "$out"
 }
 
+# Score what an attempt left in the current directory: modified.gds (else
+# top_cell.gds), report.lyrdb and info.json. Runs the connectivity gate, then
+# counts the DRC errors left in report.lyrdb, and writes success.txt, err.txt
+# and status.txt (plus the gate's lvl.json and lvl_status.txt) to the result
+# directory. The caller moves the attempt's files and removes the sandbox.
+score_attempt() {
+    local task_path_abs="$1"
+    local relative_task_path="$2"
+    local run_id="$3"
+    local current_result_dir="$4"
+    local local_verifier="$5"
+
+    local success_file="$current_result_dir/success.txt"
+    local err_file="$current_result_dir/err.txt"
+    local status_file="$current_result_dir/status.txt"
+    local attempt_status="fail (unknown)"
+    local init_errors=0
+    if [ -f "$task_path_abs/info.json" ]; then
+        init_errors=$(jq -r '.init_errors_num // 0' "$task_path_abs/info.json" 2>/dev/null)
+    fi
+
+    # --- Conservative connectivity gate ---
+    # Require completed device/connectivity checks against the task reference.
+    # Only the twenty declared circuit-free Essential L1 tasks can accept NA;
+    # the adapter still requires their reference geometry checks to pass.
+    local lvl_status_file="$current_result_dir/lvl_status.txt"
+    local final_gds="./modified.gds"
+    [ -f "$final_gds" ] || final_gds="./top_cell.gds"
+    local na_args=()
+    if [[ "$relative_task_path" =~ ^drc_essential/L1/q([1-9]|1[0-9]|20)$ ]]; then
+        na_args=(--allow-na)
+    fi
+    python3 -I "$LVL_CHECK_SCRIPT" \
+        --golden "$task_path_abs/top_cell.gds" \
+        --modified "$final_gds" \
+        --task-dir "$task_path_abs" \
+        --out-json "$current_result_dir/lvl.json" \
+        --status-file "$lvl_status_file" \
+        "${na_args[@]}" --quiet > "$current_result_dir/connectivity_gate.log" 2>&1
+    local lvl_rc=$?
+    if [ "$lvl_rc" -ne 0 ] && ! { [ "$lvl_rc" -eq 4 ] && [ "${#na_args[@]}" -gt 0 ]; }; then
+        echo "0" > "$success_file"
+        echo "0.0" > "$err_file"
+        echo "$relative_task_path/run$run_id: fail (connectivity unverified or rejected, exit $lvl_rc)" > "$status_file"
+        return 0
+    fi
+
+    # --- Check Results ---
+    local has_report="0"
+    local final_errors="$init_errors"
+    local verifier_log="$current_result_dir/verifier.log"
+
+    if [ ! -f "./report.lyrdb" ]; then
+        echo "0" > "$success_file"
+        echo "0.0" > "$err_file"
+        attempt_status="fail (no output)"
+        has_report="0"
+    else
+        has_report="1"
+
+        klayout -b -r "$local_verifier" &> "$verifier_log"
+
+        if [ -f "./info.json" ]; then
+            local final_errors_from_json=$(jq -r '.final_errors_num // null' info.json 2>/dev/null)
+            if [[ -n "$final_errors_from_json" && "$final_errors_from_json" != "null" ]]; then
+                final_errors="$final_errors_from_json"
+            fi
+        fi
+
+        if [ "$final_errors" -eq 0 ]; then
+            echo "1" > "$success_file"
+            attempt_status="success"
+        else
+            echo "0" > "$success_file"
+            attempt_status="fail (errors remain: $final_errors)"
+        fi
+
+        local err_value=$(calculate_err "$init_errors" "$final_errors" "$has_report")
+        echo "$err_value" > "$err_file"
+    fi
+
+    # --- Write the final status ---
+    echo "$relative_task_path/run$run_id: $attempt_status" > "$status_file"
+
+    return 0
+}
+
+# --rescore: score a saved attempt again from the files it saved, without
+# running the agent. The first verdict an attempt had is kept in pre_rescore/.
+rescore_attempt() {
+    local task_path_abs="$1"
+    local relative_task_path="$2"
+    local run_id="$3"
+    local current_result_dir="$4"
+    local original_script_dir="$5"
+    local verifier_script_path="$6"
+
+    local keep="$current_result_dir/pre_rescore" f
+    if [ ! -d "$keep" ]; then
+        mkdir -p "$keep"
+        for f in success.txt err.txt status.txt info.json lvl.json lvl_status.txt \
+                 connectivity_gate.log verifier.log; do
+            [ -f "$current_result_dir/$f" ] && cp "$current_result_dir/$f" "$keep/"
+        done
+    fi
+    rm -f "$current_result_dir/verifier.log"    # rewritten only if the gate accepts
+
+    local work_dir="$current_result_dir/work_sandbox"
+    rm -rf "$work_dir"
+    mkdir -p "$work_dir"
+    # The attempt's sandbox is gone. Without modified.gds the gate checks the
+    # sandbox's top_cell.gds: the copy the eval kept if the agent changed it,
+    # else the task's own. (Attempts before edited_top_cell.gds existed kept no
+    # such copy; the repo's DRC tools write only modified.gds.)
+    cp -L "$task_path_abs/top_cell.gds" "$work_dir/"
+    [ -f "$current_result_dir/edited_top_cell.gds" ] \
+        && cp "$current_result_dir/edited_top_cell.gds" "$work_dir/top_cell.gds"
+    for f in modified.gds report.lyrdb; do
+        [ -f "$current_result_dir/$f" ] && cp "$current_result_dir/$f" "$work_dir/"
+    done
+    cp -L "$task_path_abs/info.json" "$work_dir/" 2>/dev/null
+    cp "$verifier_script_path" "$work_dir/"
+    cd "$work_dir" || return 1
+
+    score_attempt "$task_path_abs" "$relative_task_path" "$run_id" "$current_result_dir" \
+        "$work_dir/$(basename "$verifier_script_path")"
+    cp ./info.json "$current_result_dir/" 2>/dev/null
+
+    cd "$original_script_dir"
+    rm -rf "$work_dir"
+    return 0
+}
+
 # Sandboxed function to run a single attempt
 run_single_attempt() {
     local task_path_abs="$1"
@@ -312,11 +459,9 @@ run_single_attempt() {
     done
 
     # --- Read task info ---
-    local init_errors=0
     local error_types=""
     local task_info="$task_path_abs/info.json"
     if [ -f "$task_info" ]; then
-        init_errors=$(jq -r '.init_errors_num // 0' "$task_info" 2>/dev/null)
         error_types=$(jq -r '.init_error_types // {} | keys | join(",")' "$task_info" 2>/dev/null)
         if [ -z "$error_types" ] || [ "$error_types" == "null" ]; then
             error_types=$(jq -r '.error_type // [] | join(",")' "$task_info" 2>/dev/null)
@@ -336,8 +481,6 @@ run_single_attempt() {
 
     # Cleanup old outputs
     rm -f ./report.lyrdb ./modified.gds ./*.png
-
-    local attempt_status="fail (unknown)"
 
     # --- Run the agent ---
     export AGENT_RESULT_DIR="$current_result_dir"
@@ -368,76 +511,19 @@ run_single_attempt() {
     # --- Extract fine-grained reasoning-process metrics ---
     extract_attempt_metrics "$current_attempt_log" "$current_result_dir/attempt_metrics.txt"
 
-    # --- Conservative connectivity gate ---
-    # Require completed device/connectivity checks against the task reference.
-    # Only the twenty declared circuit-free Essential L1 tasks can accept NA;
-    # the adapter still requires their reference geometry checks to pass.
-    local lvl_status_file="$current_result_dir/lvl_status.txt"
-    local final_gds="./modified.gds"
-    [ -f "$final_gds" ] || final_gds="./top_cell.gds"
-    local na_args=()
-    if [[ "$relative_task_path" =~ ^drc_essential/L1/q([1-9]|1[0-9]|20)$ ]]; then
-        na_args=(--allow-na)
-    fi
-    python3 -I "$LVL_CHECK_SCRIPT" \
-        --golden "$task_path_abs/top_cell.gds" \
-        --modified "$final_gds" \
-        --task-dir "$task_path_abs" \
-        --out-json "$current_result_dir/lvl.json" \
-        --status-file "$lvl_status_file" \
-        "${na_args[@]}" --quiet > "$current_result_dir/connectivity_gate.log" 2>&1
-    local lvl_rc=$?
-    if [ "$lvl_rc" -ne 0 ] && ! { [ "$lvl_rc" -eq 4 ] && [ "${#na_args[@]}" -gt 0 ]; }; then
-        echo "0" > "$success_file"
-        echo "0.0" > "$err_file"
-        echo "$relative_task_path/run$run_id: fail (connectivity unverified or rejected, exit $lvl_rc)" > "$status_file"
-        cp ./info.json "$current_result_dir/" 2>/dev/null
-        mv ./modified.gds ./report.lyrdb ./*.png "$current_result_dir/" 2>/dev/null
-        cd "$original_script_dir"
-        rm -rf "$work_dir"
-        return 0
-    fi
-
-    # --- Check Results ---
-    local has_report="0"
-    local final_errors="$init_errors"
-    local verifier_log="$current_result_dir/verifier.log"
-
-    if [ ! -f "./report.lyrdb" ]; then
-        echo "0" > "$success_file"
-        echo "0.0" > "$err_file"
-        attempt_status="fail (no output)"
-        has_report="0"
-    else
-        has_report="1"
-
-        klayout -b -r "$local_verifier" &> "$verifier_log"
-
-        if [ -f "./info.json" ]; then
-            local final_errors_from_json=$(jq -r '.final_errors_num // null' info.json 2>/dev/null)
-            if [[ -n "$final_errors_from_json" && "$final_errors_from_json" != "null" ]]; then
-                final_errors="$final_errors_from_json"
-            fi
-        fi
-
-        if [ "$final_errors" -eq 0 ]; then
-            echo "1" > "$success_file"
-            attempt_status="success"
-        else
-            echo "0" > "$success_file"
-            attempt_status="fail (errors remain: $final_errors)"
-        fi
-
-        local err_value=$(calculate_err "$init_errors" "$final_errors" "$has_report")
-        echo "$err_value" > "$err_file"
-    fi
+    # --- Gate and score what the agent left in the sandbox ---
+    score_attempt "$task_path_abs" "$relative_task_path" "$run_id" "$current_result_dir" "$local_verifier"
 
     # --- Move/Copy artifacts ---
     cp ./info.json "$current_result_dir/" 2>/dev/null
+    # Without modified.gds the gate checked the sandbox's top_cell.gds. Keep it if
+    # the agent changed it (an empty file if it was deleted), so that --rescore
+    # checks the same layout.
+    if [ ! -f ./modified.gds ] && ! cmp -s ./top_cell.gds "$task_path_abs/top_cell.gds" 2>/dev/null; then
+        cp ./top_cell.gds "$current_result_dir/edited_top_cell.gds" 2>/dev/null \
+            || : > "$current_result_dir/edited_top_cell.gds"
+    fi
     mv ./modified.gds ./report.lyrdb ./*.png "$current_result_dir/" 2>/dev/null
-
-    # --- Write the final status ---
-    echo "$relative_task_path/run$run_id: $attempt_status" > "$status_file"
 
     # --- Cleanup sandbox ---
     cd "$original_script_dir"
@@ -448,6 +534,8 @@ run_single_attempt() {
 
 # Export functions for subshells
 export -f run_single_attempt
+export -f score_attempt
+export -f rescore_attempt
 export -f calculate_err
 export -f calculate_mean
 export -f calculate_std
@@ -470,6 +558,7 @@ echo "Agent script: $AGENT_SCRIPT"
 echo "vLLM model: $VLLM_MODEL at $VLLM_BASE_URL"
 echo "OpenAI model: $OPENAI_MODEL"
 echo "Max parallel agents: $MAX_PARALLEL_AGENTS"
+[ "$RESCORE" = 1 ] && echo "Mode: --rescore (no agent runs; saved attempts are scored again)"
 echo ""
 mkdir -p "$result_dir_abs"
 final_summary_log="$result_dir_abs/final_summary_report.log"
@@ -593,38 +682,61 @@ for run_id in $(seq 1 "$NUM_RUNS"); do
         relative_task_path=$(realpath --relative-to="$benchmark_base_dir" "$task_path")
 
         current_result_dir="$run_result_dir/$relative_task_path"
-        mkdir -p "$current_result_dir"
+        [ "$RESCORE" = 1 ] || mkdir -p "$current_result_dir"
 
         current_attempt_log="$current_result_dir/agent_run.log"
 
-        # Skip tasks that already completed (have success.txt), to allow resuming
-        if [ -f "$current_result_dir/success.txt" ]; then
-            echo "Skipping already completed: $relative_task_path (run$run_id)"
-            ((grand_current_attempt_num++))
-            continue
+        if [ "$RESCORE" = 1 ]; then
+            # Score saved attempts again; never start an agent. An attempt whose
+            # sandbox could not be entered saved nothing to score.
+            if [ ! -f "$current_result_dir/success.txt" ]; then
+                echo "Not run yet, so not rescored: $relative_task_path (run$run_id)"
+                ((grand_current_attempt_num++))
+                continue
+            fi
+            if grep -q "sandbox cd failed" "$current_result_dir/status.txt" 2>/dev/null; then
+                echo "Nothing saved to rescore: $relative_task_path (run$run_id)"
+                ((grand_current_attempt_num++))
+                continue
+            fi
+            rescore_attempt \
+                "$task_path_abs" \
+                "$relative_task_path" \
+                "$run_id" \
+                "$current_result_dir" \
+                "$original_script_dir" \
+                "$VERIFIER_SCRIPT" &
+            pid=$!
+            running_jobs["$pid"]="$relative_task_path (run$run_id, rescore)"
+        else
+            # Skip tasks that already completed (have success.txt), to allow resuming
+            if [ -f "$current_result_dir/success.txt" ]; then
+                echo "Skipping already completed: $relative_task_path (run$run_id)"
+                ((grand_current_attempt_num++))
+                continue
+            fi
+
+            # Clean up any orphaned work_sandbox from a previous interrupted run
+            if [ -d "$current_result_dir/work_sandbox" ]; then
+                echo "Cleaning up orphaned sandbox: $current_result_dir/work_sandbox"
+                rm -rf "$current_result_dir/work_sandbox"
+            fi
+
+            run_single_attempt \
+                "$task_path_abs" \
+                "$relative_task_path" \
+                "$run_id" \
+                "$current_result_dir" \
+                "$current_attempt_log" \
+                "$original_script_dir" \
+                "$AGENT_SCRIPT" \
+                "$VERIFIER_SCRIPT" \
+                "$TEMPERATURE" \
+                "$ITERATIONS" \
+                "${AGENT_ARGS[@]}" &
+            pid=$!
+            running_jobs["$pid"]="$relative_task_path (run$run_id)"
         fi
-
-        # Clean up any orphaned work_sandbox from a previous interrupted run
-        if [ -d "$current_result_dir/work_sandbox" ]; then
-            echo "Cleaning up orphaned sandbox: $current_result_dir/work_sandbox"
-            rm -rf "$current_result_dir/work_sandbox"
-        fi
-
-        run_single_attempt \
-            "$task_path_abs" \
-            "$relative_task_path" \
-            "$run_id" \
-            "$current_result_dir" \
-            "$current_attempt_log" \
-            "$original_script_dir" \
-            "$AGENT_SCRIPT" \
-            "$VERIFIER_SCRIPT" \
-            "$TEMPERATURE" \
-            "$ITERATIONS" \
-            "${AGENT_ARGS[@]}" &
-
-        pid=$!
-        running_jobs["$pid"]="$relative_task_path (run$run_id)"
 
         update_parallel_display
 

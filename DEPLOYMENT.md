@@ -102,11 +102,14 @@ layouts, and rejects errors, timeouts, incomplete evidence, and unresolved
 connectivity warnings. The twenty circuit-free `drc_essential/L1/q1`–`q20`
 tasks may receive a separate geometry-only `NA` acceptance; this is not a circuit
 equivalence pass. If the agent produces no `modified.gds`, its sandbox copy of
-`top_cell.gds` is checked against the reference, including any in-place edits.
+`top_cell.gds` is checked against the reference, including any in-place edits,
+and kept as `edited_top_cell.gds` if the agent changed it.
 The checker runs in a separate temporary directory with fixed extraction-policy
-settings. The screen is a research check, not signoff LVS. Use a new result
-directory to evaluate with this policy; existing saved attempts are not rescored
-automatically.
+settings. The screen is a research check, not signoff LVS. Saved attempts are
+not rescored automatically when the screen changes: run
+`./eval_drc_sr.sh [CONFIG] --rescore` to score every saved attempt in
+`RESULT_DIR` again from its saved files, without running the agent. Each
+attempt's first verdict is kept in its `pre_rescore/` folder.
 
 | `status.txt` | Meaning |
 |---|---|

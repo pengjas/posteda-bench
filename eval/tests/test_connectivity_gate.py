@@ -131,6 +131,51 @@ class ConnectivityPolicyTests(unittest.TestCase):
         self.assertEqual(gate.assess(raw, 4, allow_na=True)[0], "FAIL")
 
 
+def write_stub_gate(root):
+    """A gate that records its arguments and the layout it checked."""
+    adapter = root / "stub_gate.py"
+    adapter.write_text(
+        "import json, os, sys\nfrom pathlib import Path\n"
+        "Path(os.environ['GATE_ARGS']).write_text(json.dumps(sys.argv[1:]))\n"
+        "changed = Path(sys.argv[sys.argv.index('--modified')+1]).read_text()\n"
+        "Path(os.environ['GATE_ARGS']).with_name('checked.txt').write_text(changed)\n"
+        "if os.environ.get('CHECK_IN_PLACE') == '1':\n"
+        " gold = Path(sys.argv[sys.argv.index('--golden')+1]).read_text()\n"
+        " if gold != changed: sys.exit(1)\n"
+        "sys.exit(int(os.environ['GATE_RC']))\n"
+    )
+    return adapter
+
+
+def write_runner(root, entry):
+    """A script that defines the eval's attempt functions and calls `entry`."""
+    source = (EVAL / "eval_drc_sr.sh").read_text()
+    functions = "score_attempt() {" + source.split("\nscore_attempt() {", 1)[1].split(
+        "\n# Export functions", 1)[0]
+    runner = root / "run.sh"
+    runner.write_text(
+        "extract_attempt_metrics() { : > \"$2\"; }\n"
+        "calculate_err() { echo 1.0; }\n"
+        "klayout() { printf '{\"final_errors_num\": 0}\\n' > info.json; "
+        "printf 'scored\\n' >> \"$SCORING_LOG\"; }\n"
+        'python() { "$TEST_PYTHON" "$@"; }\n'
+        + functions + "\n" + entry + ' "$@"\n'
+    )
+    return runner
+
+
+def harness_env(root, adapter, gate_rc, check_in_place):
+    env = os.environ.copy()
+    env.update(
+        REPO_ROOT=str(root), LVL_CHECK_SCRIPT=str(adapter),
+        TEST_PYTHON=sys.executable, PYTHONDONTWRITEBYTECODE="1",
+        GATE_RC=str(gate_rc), GATE_ARGS=str(root / "args.json"),
+        CHECK_IN_PLACE="1" if check_in_place else "0",
+        SCORING_LOG=str(root / "scoring.log"),
+    )
+    return env
+
+
 @unittest.skipUnless(shutil.which("bash") and shutil.which("jq"), "requires bash and jq")
 class DrcHarnessTests(unittest.TestCase):
     def run_attempt(self, task, gate_rc, modified=True, in_place=False):
@@ -150,50 +195,61 @@ class DrcHarnessTests(unittest.TestCase):
                 + ("Path('modified.gds').write_text('modified layout')\n" if modified else "")
                 + ("Path('top_cell.gds').write_text('changed in place')\n" if in_place else "")
             )
-            adapter = root / "stub_gate.py"
-            adapter.write_text(
-                "import json, os, sys\nfrom pathlib import Path\n"
-                "Path(os.environ['GATE_ARGS']).write_text(json.dumps(sys.argv[1:]))\n"
-                "if os.environ.get('CHECK_IN_PLACE') == '1':\n"
-                " gold = Path(sys.argv[sys.argv.index('--golden')+1]).read_text()\n"
-                " changed = Path(sys.argv[sys.argv.index('--modified')+1]).read_text()\n"
-                " if gold != changed: sys.exit(1)\n"
-                "sys.exit(int(os.environ['GATE_RC']))\n"
-            )
+            adapter = write_stub_gate(root)
             verifier = root / "verifier.py"
             verifier.write_text("# stub verifier; the shell function records scoring\n")
             # Exercise the actual attempt function without launching the suite.
-            source = (EVAL / "eval_drc_sr.sh").read_text()
-            function = source.split("run_single_attempt() {", 1)[1].split("\n# Export functions", 1)[0]
-            runner = root / "run.sh"
-            runner.write_text(
-                "extract_attempt_metrics() { : > \"$2\"; }\n"
-                "calculate_err() { echo 1.0; }\n"
-                "klayout() { printf '{\"final_errors_num\": 0}\\n' > info.json; "
-                "printf 'scored\\n' >> \"$SCORING_LOG\"; }\n"
-                'python() { "$TEST_PYTHON" "$@"; }\n'
-                "run_single_attempt() {" + function
-                + '\nrun_single_attempt "$@"\n'
-            )
-            env = os.environ.copy()
-            env.update(
-                REPO_ROOT=str(root), LVL_CHECK_SCRIPT=str(adapter),
-                TEST_PYTHON=sys.executable, PYTHONDONTWRITEBYTECODE="1",
-                GATE_RC=str(gate_rc), GATE_ARGS=str(root / "args.json"),
-                CHECK_IN_PLACE="1" if in_place else "0",
-                SCORING_LOG=str(root / "scoring.log"),
-            )
+            runner = write_runner(root, "run_single_attempt")
+            env = harness_env(root, adapter, gate_rc, in_place)
             subprocess.run(
                 ["bash", str(runner), str(task_dir), task, "1", str(result_dir),
                  str(result_dir / "agent.log"), str(root), str(agent), str(verifier), "0", "8"],
                 check=True, capture_output=True, text=True, env=env, timeout=20,
             )
+            edited = result_dir / "edited_top_cell.gds"
             return {
                 "success": (result_dir / "success.txt").read_text().strip(),
                 "scored": (root / "scoring.log").exists(),
                 "args": json.loads((root / "args.json").read_text()),
                 "reference": str(task_dir / "top_cell.gds"),
                 "report": (result_dir / "report.lyrdb").read_text(),
+                "edited": edited.read_text() if edited.exists() else None,
+            }
+
+    def rescore(self, saved, gate_rc=0, check_in_place=True):
+        """Run rescore_attempt on a result folder holding `saved` {name: text}."""
+        with tempfile.TemporaryDirectory(prefix="posteda-rescore-test-") as tmp:
+            root = Path(tmp)
+            task = "drc_reasoning/L2/q5"
+            task_dir = root / "benchmark" / "drc_bench" / task
+            task_dir.mkdir(parents=True)
+            (task_dir / "top_cell.gds").write_text("reference layout")
+            (task_dir / "info.json").write_text('{"init_errors_num": 1}')
+            result_dir = root / "result"
+            result_dir.mkdir()
+            (result_dir / "status.txt").write_text(task + "/run1: fail (old verdict)\n")
+            (result_dir / "success.txt").write_text("0\n")
+            for name, text in saved.items():
+                (result_dir / name).parent.mkdir(exist_ok=True)
+                (result_dir / name).write_text(text)
+            adapter = write_stub_gate(root)
+            verifier = root / "verifier.py"
+            verifier.write_text("# stub verifier\n")
+            runner = write_runner(root, "rescore_attempt")
+            env = harness_env(root, adapter, gate_rc, check_in_place)
+            subprocess.run(["bash", str(runner), str(task_dir), task, "1", str(result_dir),
+                            str(root), str(verifier)],
+                           check=True, capture_output=True, text=True, env=env, timeout=20)
+            args = json.loads((root / "args.json").read_text())
+            return {
+                "success": (result_dir / "success.txt").read_text().strip(),
+                "status": (result_dir / "status.txt").read_text(),
+                "kept": (result_dir / "pre_rescore" / "status.txt").read_text(),
+                "checked": (root / "checked.txt").read_text(),
+                "golden": args[args.index("--golden") + 1],
+                "reference": str(task_dir / "top_cell.gds"),
+                "sandbox_left": (result_dir / "work_sandbox").exists(),
+                "saved_after": sorted(p.name for p in result_dir.iterdir()),
             }
 
     def test_circuit_requires_successful_gate(self):
@@ -230,6 +286,41 @@ class DrcHarnessTests(unittest.TestCase):
         result = self.run_attempt("drc_reasoning/L2/q5", 0, modified=False, in_place=True)
         self.assertEqual(result["success"], "0")
         self.assertFalse(result["scored"])
+        self.assertEqual(result["edited"], "changed in place")
+
+    def test_unchanged_layout_is_not_copied(self):
+        self.assertIsNone(self.run_attempt("drc_reasoning/L2/q5", 0, modified=False)["edited"])
+        self.assertIsNone(self.run_attempt("drc_reasoning/L2/q5", 0)["edited"])
+
+    def test_rescore_checks_the_saved_modified_layout(self):
+        result = self.rescore({"modified.gds": "reference layout", "report.lyrdb": "r"})
+        self.assertEqual(result["checked"], "reference layout")
+        self.assertEqual(result["golden"], result["reference"])
+        self.assertEqual(result["success"], "1")
+        self.assertIn("run1: success", result["status"])
+        self.assertIn("old verdict", result["kept"])
+        self.assertFalse(result["sandbox_left"])
+        self.assertIn("modified.gds", result["saved_after"])   # copied, not moved
+
+    def test_rescore_rejects_a_changed_layout(self):
+        result = self.rescore({"modified.gds": "changed", "report.lyrdb": "r"})
+        self.assertEqual(result["success"], "0")
+        self.assertIn("connectivity unverified or rejected, exit 1", result["status"])
+
+    def test_rescore_uses_the_saved_in_place_edit(self):
+        result = self.rescore({"edited_top_cell.gds": "changed in place", "report.lyrdb": "r"})
+        self.assertEqual(result["checked"], "changed in place")
+        self.assertEqual(result["success"], "0")
+
+    def test_rescore_without_a_saved_layout_checks_the_task_layout(self):
+        result = self.rescore({"report.lyrdb": "r"})
+        self.assertEqual(result["checked"], "reference layout")
+        self.assertEqual(result["success"], "1")
+
+    def test_rescore_keeps_the_first_verdict(self):
+        result = self.rescore({"modified.gds": "reference layout", "report.lyrdb": "r",
+                               "pre_rescore/status.txt": "first verdict\n"})
+        self.assertEqual(result["kept"], "first verdict\n")
 
 
 @unittest.skipUnless(shutil.which("bash") and shutil.which("timeout"), "requires bash and timeout")
