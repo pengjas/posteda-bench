@@ -35,6 +35,10 @@ by hand falls back to these models:
 `VLLM_BASE_URL` defaults to `http://localhost:9888/v1`, where
 `scripts/serve_vllm.sh` serves.
 
+`drc/react/vllm_react.py` and `drc/react/vision_vllm_react.py` retry a model
+call that fails, but give up on it after `LLM_MAX_TIMEOUTS` (default 2) tries
+that each hit the 600 s client timeout, which ends the attempt.
+
 ## Writing your own agent
 
 Set `AGENT_SCRIPT` to your script. For every attempt, the harness copies the

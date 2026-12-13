@@ -48,6 +48,10 @@ tool_call_counter = {"count": 0}
 
 # HTTP statuses that cannot succeed on retry (invalid request, auth, unknown model).
 _NON_RETRYABLE_HTTP_STATUS = {400, 401, 403, 404, 422}
+# Timed-out tries allowed for one LLM call. A retry recovers a request the server
+# dropped, but at temperature 0 a model whose answer outlasts the client timeout
+# times out again every time, so retrying forever hangs the attempt and the eval.
+_MAX_TIMEOUTS = int(os.environ.get("LLM_MAX_TIMEOUTS", "2"))
 
 
 # --- State Definition ---
@@ -64,12 +68,13 @@ def call_llm(state: AgentState):
     print("\n--- CALL LLM: call_llm ---", flush=True)
     print(state["messages"][-1], flush=True)
 
-    # Retry transient failures forever: the vLLM server occasionally accepts a
-    # request and never responds, so a call that hits the client timeout (set on
-    # ChatOpenAI), loses its connection, or gets a 429/5xx is tried again.
-    # Errors that cannot succeed on retry (unknown model, invalid request, auth)
-    # are raised so the run ends instead of looping forever.
+    # Retry transient failures: the vLLM server occasionally accepts a request and
+    # never responds, so a call that loses its connection or gets a 429/5xx is
+    # tried again, and one that hits the client timeout (set on ChatOpenAI) up to
+    # _MAX_TIMEOUTS times in all. Errors that cannot succeed on retry (unknown
+    # model, invalid request, auth) are raised so the run ends instead of looping.
     attempt = 0
+    timeouts = 0
     while True:
         attempt += 1
         print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] --- attempt #{attempt}: WAITING for LLM response (msgs={len(state['messages'])}) ... ---", flush=True)
@@ -93,6 +98,12 @@ def call_llm(state: AgentState):
                 print(f"--- HTTP {e.status_code} is not retryable: check VLLM_MODEL, VLLM_BASE_URL "
                       f"and that the server has tool calling enabled ---", flush=True)
                 raise
+            if isinstance(e, openai.APITimeoutError):
+                timeouts += 1
+                if timeouts >= _MAX_TIMEOUTS:
+                    print(f"--- {timeouts} timed-out tries for this call; giving up "
+                          f"(LLM_MAX_TIMEOUTS={_MAX_TIMEOUTS}) ---", flush=True)
+                    raise
             print(f"--- retrying ---", flush=True)
             time.sleep(1)
             continue
