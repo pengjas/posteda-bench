@@ -1,7 +1,36 @@
 """Utility functions for DRC tools."""
 
+import multiprocessing
+import signal
 import subprocess
 import os
+
+
+def _run_in_own_group(target, args):
+    os.setpgid(0, 0)
+    target(*args)
+
+
+def run_tool_isolated(target, args, timeout):
+    """Run target(*args) in a child process and wait up to `timeout` seconds.
+
+    Returns True if the child finished. The child runs in its own process group:
+    on a timeout, or if the wait is interrupted, the whole group is killed, so
+    the KLayout runs a tool started die with it. Killing only the child left
+    those runs going, still writing report.lyrdb into the sandbox.
+    """
+    p = multiprocessing.Process(target=_run_in_own_group, args=(target, args))
+    p.start()
+    try:
+        p.join(timeout=timeout)
+        return not p.is_alive()
+    finally:
+        if p.is_alive():
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:      # the child had not made its group yet
+                p.kill()
+            p.join()
 
 
 def get_ignore_case(d, key, default=None):

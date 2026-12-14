@@ -38,6 +38,7 @@ import multiprocessing
 from typing_extensions import NotRequired
 
 # Import tools from the DRC tools package
+from agents.drc.tools.utils import run_tool_isolated
 from agents.drc.tools import (
     query_drc_report,
     query_with_pts,
@@ -259,19 +260,12 @@ class BasicToolNode:
                 )
                 continue
 
-            p = multiprocessing.Process(
-                target=self._run_tool,
-                args=(tool, tool_args, return_dict),
-            )
-            p.start()
             print(f"--- Waiting for '{tool_name}' (max 1200s)... ---", flush=True)
-            p.join(timeout=1200)
+            finished = run_tool_isolated(self._run_tool, (tool, tool_args, return_dict), 1200)
 
-            if p.is_alive():
+            if not finished:
                 print(f"!!!!!!!!!!!!!!!!!!!!  ERROR: TIMEOUT  !!!!!!!!!!!!!!!!!!!!", flush=True)
                 print(f"Tool '{tool_name}' exceeded 1200 seconds and will be terminated.", flush=True)
-                p.terminate()
-                p.join()
                 tool_result_content = (
                     f"Error: Tool '{tool_name}' timed out after 1200 seconds and was terminated."
                 )

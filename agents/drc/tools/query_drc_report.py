@@ -1,6 +1,7 @@
 """Tool for querying DRC reports."""
 
 import os
+import subprocess
 import sys
 from langchain_core.tools import tool
 
@@ -63,7 +64,21 @@ def query_drc_report(
         lydrc_path = os.path.abspath("drc.lydrc")
         if not os.path.isfile(lydrc_path):
             lydrc_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "klayout", "asap7.lydrc")
-        run_local_code(command=f"klayout -b -rd in_gds={gds_file_path} -rd report_file={report_path} -r {lydrc_path}", display_output=False)
+        # Remove the previous report first, so that a failed run cannot leave it
+        # behind to be read as the result for this layout.
+        if os.path.exists(report_path):
+            os.remove(report_path)
+        run = subprocess.run(
+            ["klayout", "-b", "-rd", f"in_gds={gds_file_path}", "-rd", f"report_file={report_path}",
+             "-r", lydrc_path],
+            capture_output=True, text=True,
+        )
+        if run.returncode != 0 or not os.path.isfile(report_path):
+            lines = [line for line in (run.stdout + run.stderr).splitlines() if line.strip()]
+            errors = [line for line in lines if "ERROR" in line] or lines[-5:]
+            return (f"Error: the DRC check of {gds_file_path} failed (KLayout exit code "
+                    f"{run.returncode}), so there is no DRC report for this layout. KLayout said:\n"
+                    + "\n".join(errors[:5]))
 
     code = rf"""
 import pya

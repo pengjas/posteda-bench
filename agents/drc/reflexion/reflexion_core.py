@@ -52,6 +52,7 @@ from langgraph.graph import StateGraph, END
 from langgraph.graph.message import add_messages
 from langgraph.errors import GraphRecursionError
 
+from agents.drc.tools.utils import run_tool_isolated
 from agents.drc.tools import query_drc_report
 
 
@@ -159,18 +160,12 @@ class BasicToolNode:
 
             manager = multiprocessing.Manager()
             return_dict = manager.dict()
-            p = multiprocessing.Process(
-                target=self._run_tool, args=(tool, tool_args, return_dict)
-            )
-            p.start()
             print(f"--- Waiting for '{tool_name}' (max {TOOL_TIMEOUT_SECONDS}s)... ---", flush=True)
-            p.join(timeout=TOOL_TIMEOUT_SECONDS)
+            finished = run_tool_isolated(self._run_tool, (tool, tool_args, return_dict), TOOL_TIMEOUT_SECONDS)
 
-            if p.is_alive():
+            if not finished:
                 print(f"!!!!!!!!!!!!!!!!!!!!  ERROR: TIMEOUT  !!!!!!!!!!!!!!!!!!!!", flush=True)
                 print(f"Tool '{tool_name}' exceeded {TOOL_TIMEOUT_SECONDS} seconds and will be terminated.", flush=True)
-                p.terminate()
-                p.join()
                 content = f"Error: Tool '{tool_name}' timed out after {TOOL_TIMEOUT_SECONDS} seconds and was terminated."
             else:
                 if "error" in return_dict:
@@ -377,18 +372,14 @@ def evaluate_attempt():
     """
     manager = multiprocessing.Manager()
     return_dict = manager.dict()
-    p = multiprocessing.Process(
-        target=_evaluate_attempt_isolated, args=(return_dict,)
-    )
-    p.start()
     print(
         f"--- [reflexion] Waiting for evaluate_attempt's query_drc_report "
         f"(max {TOOL_TIMEOUT_SECONDS}s)... ---",
         flush=True,
     )
-    p.join(timeout=TOOL_TIMEOUT_SECONDS)
+    finished = run_tool_isolated(_evaluate_attempt_isolated, (return_dict,), TOOL_TIMEOUT_SECONDS)
 
-    if p.is_alive():
+    if not finished:
         print(
             f"!!!!!!!!!!!!!!!!!!!!  ERROR: TIMEOUT  !!!!!!!!!!!!!!!!!!!!\n"
             f"evaluate_attempt's query_drc_report exceeded "
@@ -396,8 +387,6 @@ def evaluate_attempt():
             f"whole reflexion run.",
             flush=True,
         )
-        p.terminate()
-        p.join()
         return False, (
             f"Evaluator timed out after {TOOL_TIMEOUT_SECONDS}s running "
             f"query_drc_report on {MODIFIED_GDS_PATH}."

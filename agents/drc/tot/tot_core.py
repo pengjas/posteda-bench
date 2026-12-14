@@ -54,6 +54,7 @@ import multiprocessing
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from langchain_core.messages import HumanMessage, AIMessage, ToolMessage, SystemMessage
+from agents.drc.tools.utils import run_tool_isolated
 
 
 # Cumulative tool-call count for the entire ToT run. Mirrors the React agents'
@@ -218,16 +219,12 @@ def execute_tool_call(tool_call, tools_by_name):
 
     manager = multiprocessing.Manager()
     return_dict = manager.dict()
-    p = multiprocessing.Process(target=_run_tool_isolated, args=(tool, tool_args, return_dict))
-    p.start()
     print(f"--- Waiting for '{tool_name}' (max {TOOL_TIMEOUT_SECONDS}s)... ---", flush=True)
-    p.join(timeout=TOOL_TIMEOUT_SECONDS)
+    finished = run_tool_isolated(_run_tool_isolated, (tool, tool_args, return_dict), TOOL_TIMEOUT_SECONDS)
 
-    if p.is_alive():
+    if not finished:
         print(f"!!!!!!!!!!!!!!!!!!!!  ERROR: TIMEOUT  !!!!!!!!!!!!!!!!!!!!", flush=True)
         print(f"Tool '{tool_name}' exceeded {TOOL_TIMEOUT_SECONDS} seconds and will be terminated.", flush=True)
-        p.terminate()
-        p.join()
         content = f"Error: Tool '{tool_name}' timed out after {TOOL_TIMEOUT_SECONDS} seconds and was terminated."
     elif "error" in return_dict:
         print(f"!!!!!!!!!!!!!!!!!!!!  ERROR: TOOL FAILED  !!!!!!!!!!!!!!!!!!!!", flush=True)

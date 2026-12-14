@@ -593,6 +593,7 @@ def change_shape_in_cell(shape, shape_type, solutions, output_gds):
 
 
 def change_shape_in_inst(shape, layer_id, dtrans, shape_type, solutions, output_gds):
+    found_inst = None
     for inst in shape.cell.each_parent_inst():
         inst_proxy = inst.child_inst()
         inst_dtrans_as_dcplx = pya.DCplxTrans(inst_proxy.dtrans)
@@ -627,8 +628,14 @@ def change_shape_in_inst(shape, layer_id, dtrans, shape_type, solutions, output_
 
     change_shape_in_cell(shape_in_new_cell, shape_type, solutions, output_gds)
     found_inst.cell_index = new_cell.cell_index()
+    # Delete the master this instance used to point at if nothing else uses it
+    # (a copy from an earlier local edit, or a cell with only this instance): an
+    # unreferenced cell becomes a second top cell, and the DRC deck rejects those.
+    original_name = original_cell.name
+    if original_cell.parent_cells() == 0:
+        ly.delete_cell(original_cell.cell_index())
     ly.write(output_gds)
-    print(f"One instance of {{original_cell.name}} is updated to use new cell '{{new_cell_name}}'. Layout saved in {{output_gds}}.")
+    print(f"One instance of {{original_name}} is updated to use new cell '{{new_cell_name}}'. Layout saved in {{output_gds}}.")
 
 
 
