@@ -99,7 +99,9 @@ the functional check's `equiv.log` for PPA.
 DRC scoring requires the conservative screen in `eval/connectivity_gate.py`.
 It enforces all three LVL tiers, including the device comparison on hierarchical
 layouts, and rejects errors, timeouts, incomplete evidence, and unresolved
-connectivity warnings. The twenty circuit-free `drc_essential/L1/q1`–`q20`
+connectivity warnings. A moved cell instance or filler/decap is accepted when
+tiers 2 and 3 show that every connection and the device netlist are unchanged.
+The twenty circuit-free `drc_essential/L1/q1`–`q20`
 tasks may receive a separate geometry-only `NA` acceptance; this is not a circuit
 equivalence pass. If the agent produces no `modified.gds`, its sandbox copy of
 `top_cell.gds` is checked against the reference, including any in-place edits,

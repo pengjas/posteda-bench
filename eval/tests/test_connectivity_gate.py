@@ -64,6 +64,39 @@ class ConnectivityPolicyTests(unittest.TestCase):
                 mutate(raw)
                 self.assertIn(gate.assess(raw, 0)[0], ("ERROR", "INDETERMINATE"))
 
+    def test_moved_instances_and_fillers_pass_once_tiers_2_and_3_pass(self):
+        moved = "T1 1 signal cell instance(s) moved/removed"
+        filler = "T1 filler/decap instances changed by 2"
+        drift = "T2 device census area drift in ['NAND2xp33_ASAP7_75t_R']"
+        for warnings in ([moved], [filler], ["T1 3 signal cell instance(s) moved/removed"],
+                         [moved, filler, drift]):
+            with self.subTest(warnings=warnings):
+                raw = valid_result()
+                raw["checker_result"]["warnings"] = warnings
+                self.assertEqual(gate.assess(raw, 0)[0], "PASS")
+
+    def test_moved_instances_still_need_tiers_2_and_3(self):
+        moved = "T1 1 signal cell instance(s) moved/removed"
+        cases = {
+            "other_warning": (lambda d: d["checker_result"].update(
+                warnings=[moved, "T2 move pairing stopped at its work budget; elements left unpaired"]),
+                "INDETERMINATE"),
+            "devices_differ": (lambda d: d["checker_result"]["t3"].update(netlist_comparer_equal=False),
+                               "INDETERMINATE"),
+            "device_findings": (lambda d: d["checker_result"]["t3"].update(findings=["count"]),
+                                "INDETERMINATE"),
+        }
+        for name, (mutate, expected) in cases.items():
+            with self.subTest(name=name):
+                raw = valid_result()
+                raw["checker_result"]["warnings"] = [moved]
+                mutate(raw)
+                self.assertEqual(gate.assess(raw, 0)[0], expected)
+        failed = valid_result()
+        failed.update(lvl_status="FAIL", reason="T2 net topology changed")
+        failed["checker_result"]["warnings"] = [moved]
+        self.assertEqual(gate.assess(failed, 1)[0], "FAIL")
+
     def test_process_failure_cannot_accept_saved_pass(self):
         for rc in (1, 2, 3, 4, 124, 137):
             with self.subTest(rc=rc):

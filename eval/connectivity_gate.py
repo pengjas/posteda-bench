@@ -7,6 +7,7 @@ signoff LVS. Unchecked or failed checks never become connectivity successes.
 import argparse
 import json
 import os
+import re
 import signal
 from pathlib import Path
 import subprocess
@@ -28,6 +29,16 @@ def checker_environment():
            and k not in ('TOP_CELL', 'LVL_PY', 'LVL_SUMMARIZE', 'KLAYOUT')}
     env.update(POLICY_ENV, QT_QPA_PLATFORM='offscreen', PYTHONDONTWRITEBYTECODE='1')
     return env
+
+# Checker warnings accepted once tiers 2 and 3 have passed:
+#   - limited device-census area drift;
+#   - instances moved (tier 1 notes the new position; the master multiset is
+#     unchanged, or tier 1 would have failed);
+#   - filler/decap instances changed (a filler or decap that loses its power
+#     connections changes tier 2's nets and fails there).
+TOLERATED_WARNING=re.compile(r'T2 device census area drift in '
+                             r'|T1 \d+ signal cell instance\(s\) moved/removed$'
+                             r'|T1 filler/decap instances changed by \d+$')
 
 def assess(raw, process_rc, allow_na=False):
     if not isinstance(raw,dict):
@@ -71,9 +82,11 @@ def assess(raw, process_rc, allow_na=False):
         return 'INDETERMINATE','Unresolved device-check findings remain.'
     if not (ck['t3'].get('devices_gold',0)>0 or ck['t2'].get('nets_gold',0)>0):
         return 'INDETERMINATE','No usable device or terminal connectivity was extracted.'
-    # The checker explicitly tolerates limited geometry drift; all other
-    # warnings require investigation rather than silently becoming success.
-    if any(not w.startswith('T2 device census area drift in ') for w in ck['warnings']):
+    # Here the checker passed tiers 2 and 3: every pin connects as before and the
+    # enforced device comparison found the circuits equal. The warnings that
+    # leaves nothing to resolve are accepted; any other warning still needs
+    # investigation rather than silently becoming success.
+    if any(not TOLERATED_WARNING.match(w) for w in ck['warnings']):
         return 'INDETERMINATE','Unresolved checker warning.'
     return 'PASS','No mismatch detected by the required LVL checks; not a proof of signoff equivalence.'
 
