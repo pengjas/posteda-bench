@@ -54,6 +54,50 @@ class EquivalenceTests(unittest.TestCase):
         self.exercise("uart", "L2/q2", "uart_tx.v", "assign txd = txd_reg;", "assign txd = 1;")
 
     @unittest.skipUnless(shutil.which("iverilog"), "requires Icarus Verilog")
+    def test_gcd_registered_handshake(self):
+        original = ROOT / "benchmark/ppa_bench/ppa_multi/L2/q8/src"
+        # Sample the request directly in a clocked block. Comparing two copies
+        # of the original combinational next-state logic masks a stimulus race.
+        model = """\
+module gcd(input clk, reset, req_val, resp_rdy, input [31:0] req_msg,
+           output req_rdy, output reg resp_val, output reg [15:0] resp_msg);
+    reg [15:0] a, b, tmp;
+    assign req_rdy = !resp_val;
+    // Catch edge races even when the simulator happens to sample correctly.
+    always @(req_val or req_msg)
+        if (!reset && clk) $fatal(1, "Request changed while clk was high");
+    always @(posedge clk) begin
+        if (reset || (resp_rdy && resp_val))
+            resp_val <= 0;
+        else if (req_val && req_rdy) begin
+            {a, b} = req_msg;
+            while (b != 0) begin
+                tmp = a % b;
+                a = b;
+                b = tmp;
+            end
+            resp_msg <= a;
+            resp_val <= 1;
+        end
+    end
+endmodule
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp)
+            rtl = candidate / "gcd.v"
+            rtl.write_text(model)
+            self.assertIn("PASS: 500 events matched", self.check_rtl("gcd", original, candidate, 0))
+            rtl.write_text(model.replace("resp_msg <= a;", "resp_msg <= a ^ 1;"))
+            self.assertIn("mismatch", self.check_rtl("gcd", original, candidate, 1))
+            # A correct prefix of 400 responses must not pass.
+            rtl.write_text(model.replace("endmodule", """
+    integer count = 0;
+    always @(posedge clk) if (resp_val && resp_rdy) count <= count + 1;
+    always @(negedge clk) if (count == 400) $finish;
+endmodule"""))
+            self.assertIn("incomplete", self.check_rtl("gcd", original, candidate, 1))
+
+    @unittest.skipUnless(shutil.which("iverilog"), "requires Icarus Verilog")
     def test_uart_incomplete_simulation_and_build_error(self):
         original = PERF / "L2/q2/src"
         with tempfile.TemporaryDirectory() as tmp:

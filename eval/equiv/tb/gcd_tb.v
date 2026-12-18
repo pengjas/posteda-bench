@@ -3,6 +3,8 @@
 // logged sequence of output messages.
 `timescale 1ns/1ps
 module equiv_tb;
+    localparam integer REQUESTS = 500;
+
     reg         clk, reset;
     reg  [31:0] req_msg;
     reg         req_val;
@@ -43,21 +45,27 @@ module equiv_tb;
         fired = 0;
         #23 reset = 0;
 
-        for (i = 0; i < 500; i = i + 1) begin
-            // Wait until DUT can accept a request
-            @(posedge clk);
-            while (!req_rdy) @(posedge clk);
+        for (i = 0; i < REQUESTS; i = i + 1) begin
+            // Drive on falling edges so the request is stable when the DUT
+            // samples it on the rising edge, regardless of simulator ordering.
+            @(negedge clk);
+            while (req_rdy !== 1'b1) @(negedge clk);
             req_msg = {$random(seed)};
             // Avoid b=0 which causes GCD to degenerate; force low bits of b non-zero
             if (req_msg[15:0] == 16'h0000) req_msg[15:0] = 16'h0001;
             req_val = 1;
-            @(posedge clk);
+            @(negedge clk);
             req_val = 0;
         end
 
-        // Drain: wait a while for last responses to appear
-        repeat (500) @(posedge clk);
+        // Allow variable latency, then keep the drain window to catch extra
+        // responses. The checker bounds a stalled simulation with a timeout.
+        wait (fired >= REQUESTS);
+        repeat (500) @(negedge clk);
         $fclose(fd);
+        if (fired != REQUESTS)
+            $fatal(1, "Expected %0d GCD responses, received %0d", REQUESTS, fired);
+        $display("EQUIV_DONE");
         $finish;
     end
 endmodule
