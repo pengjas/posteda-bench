@@ -6,6 +6,8 @@ import json
 from typing import Optional, Dict, Any
 from langchain_core.tools import tool
 
+from eval.ppa_metric_collection import extract_timing_metrics
+
 from .utils import get_sandbox_root
 
 
@@ -20,29 +22,8 @@ def _format_power(value: float) -> str:
 
 
 def _extract_effective_period(report_path: str) -> Optional[float]:
-    """
-    Extract effective clock period from timing report.
-
-    Looks for pattern like: "core_clock period_min = 196.93"
-    or similar patterns with clock name and period_min.
-    """
-    if not os.path.isfile(report_path):
-        return None
-
-    try:
-        with open(report_path, 'r', encoding='utf-8', errors='replace') as f:
-            content = f.read()
-
-        # Pattern: <clock_name> period_min = <value>
-        # e.g., "core_clock period_min = 196.93 fmax = 5078.01"
-        # or "clk period_min = 196.93"
-        match = re.search(r'\w+\s+period_min\s*=\s*([\d.]+)', content)
-        if match:
-            return float(match.group(1))
-
-        return None
-    except Exception:
-        return None
+    """Use the same task clock as the benchmark verifier."""
+    return extract_timing_metrics(report_path)["period_min"]
 
 
 def _extract_power(report_path: str) -> Optional[float]:

@@ -12,6 +12,7 @@ Metrics are extracted from:
 
 Targets are read from info.json:
 - target_effective_period: Target clock period in ps
+- effective_period_clock: Optional clock name to match instead of the first period_min
 - target_power: Target total power in Watts
 - target_area: Target die area in square microns
 
@@ -27,7 +28,7 @@ import sys
 from pathlib import Path
 
 
-def extract_timing_metrics(report_path: str) -> dict:
+def extract_timing_metrics(report_path: str, info=None) -> dict:
     """
     Extract timing metrics from the final timing report (report/6_finish.rpt).
 
@@ -57,8 +58,19 @@ def extract_timing_metrics(report_path: str) -> dict:
         if slack_match:
             metrics["worst_slack"] = float(slack_match.group(1))
 
-        # Extract period_min (e.g., "clk period_min = 196.93 fmax = 5078.01")
-        period_match = re.search(r'period_min\s*=\s*([\d.]+)', content)
+        # The verifier supplies the task metadata. Agent tools read it from
+        # the same workspace as the report, including ORFS candidate runs.
+        if info is None:
+            info_path = Path(report_path).parent.parent / "info.json"
+            info = json.loads(info_path.read_text()) if info_path.is_file() else {}
+        clock = info.get("effective_period_clock")
+        if clock:
+            # A missing named clock must not fall back to a different domain.
+            period_match = re.search(
+                rf'^[ \t]*{re.escape(clock)}[ \t]+period_min[ \t]*=[ \t]*([\d.]+)(?=\s|$)',
+                content, re.MULTILINE)
+        else:
+            period_match = re.search(r'period_min\s*=\s*([\d.]+)', content)
         if period_match:
             metrics["period_min"] = float(period_match.group(1))
 
@@ -242,6 +254,10 @@ def update_info_json(info_path: str, timing_metrics: dict, power: float, area: f
         if timing_metrics.get("period_min") is not None:
             info["final_period_min"] = timing_metrics["period_min"]
             info["final_effective_period"] = timing_metrics["period_min"]
+        else:
+            # ppa_score.py accepts either key. A previous run cannot supply it.
+            info.pop("final_period_min", None)
+            info.pop("final_effective_period", None)
         if timing_metrics.get("setup_violations") is not None:
             info["final_setup_violations"] = timing_metrics["setup_violations"]
         if timing_metrics.get("hold_violations") is not None:
@@ -316,7 +332,11 @@ def main():
 
     if report_path:
         print(f"Extracting timing metrics from: {report_path}")
-        timing_metrics = extract_timing_metrics(report_path)
+        timing_metrics = extract_timing_metrics(report_path, info)
+        if info.get("effective_period_clock"):
+            print(f"Scoring clock: {info['effective_period_clock']}")
+            if timing_metrics["period_min"] is None:
+                print("No period_min found for the required clock.", file=sys.stderr)
         print(f"Extracting power from: {report_path}")
         power = extract_power_from_report(report_path)
     else:

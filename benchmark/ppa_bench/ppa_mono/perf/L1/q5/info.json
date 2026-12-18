@@ -2,6 +2,7 @@
     "knob": "ABC_AREA",
     "value": 0,
     "target_effective_period": 300.0,
+    "effective_period_clock": "wb_clk_i",
     "initial_effective_period": 497.44,
     "num_iterations": 1
 }

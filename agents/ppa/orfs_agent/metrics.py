@@ -9,8 +9,9 @@ must not include info.json — targets are inferred by the LLM from prompt.txt.
 
 import json
 import os
-import re
 from typing import Dict, List, Optional, Tuple
+
+from eval.ppa_metric_collection import extract_power_from_report, extract_timing_metrics
 
 
 def extract_metrics(work_dir: str) -> Dict[str, Optional[float]]:
@@ -18,21 +19,8 @@ def extract_metrics(work_dir: str) -> Dict[str, Optional[float]]:
     out = {"period": None, "power": None, "area": None}
 
     rpt = os.path.join(work_dir, "reports", "6_finish.rpt")
-    if os.path.isfile(rpt):
-        try:
-            with open(rpt, "r", encoding="utf-8", errors="replace") as f:
-                text = f.read()
-            m = re.search(r"period_min\s*=\s*([\d.]+)", text)
-            if m:
-                out["period"] = float(m.group(1))
-            m = re.search(
-                r"Total\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)\s+([\d.eE+-]+)",
-                text,
-            )
-            if m:
-                out["power"] = float(m.group(4))
-        except Exception:
-            pass
+    out["period"] = extract_timing_metrics(rpt)["period_min"]
+    out["power"] = extract_power_from_report(rpt)
 
     js = os.path.join(work_dir, "logs", "6_report.json")
     if os.path.isfile(js):
