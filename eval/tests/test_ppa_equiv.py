@@ -1,0 +1,110 @@
+"""Exercise the real RTL simulators on originals and on disposable broken copies."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[2]
+PERF = ROOT / "benchmark/ppa_bench/ppa_mono/perf"
+CHECK = ROOT / "eval/equiv/check_equiv.sh"
+
+
+class EquivalenceTests(unittest.TestCase):
+    def check_rtl(self, design, original, candidate, expected):
+        result = subprocess.run(["bash", CHECK, original, candidate, design],
+                                capture_output=True, text=True, timeout=500)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        if expected == 0:
+            self.assertIn("PASS:", result.stdout)
+        return result.stdout
+
+    def exercise(self, design, task, file, old, new):
+        original = PERF / task / "src"
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp) / "src"
+            shutil.copytree(original, candidate)
+            self.check_rtl(design, original, candidate, 0)
+            rtl = candidate / file
+            text = rtl.read_text()
+            self.assertEqual(text.count(old), 1)
+            rtl.write_text(text.replace(old, new))
+            self.check_rtl(design, original, candidate, 1)
+
+    @unittest.skipUnless(shutil.which("verilator"), "requires Verilator")
+    def test_ibex_store_data(self):
+        self.exercise("ibex_core", "L3/q4", "ibex_load_store_unit.sv",
+                      "assign data_wdata_o  = data_wdata;",
+                      "assign data_wdata_o  = data_wdata ^ (data_addr_o == 4);")
+
+    @unittest.skipUnless(shutil.which("verilator"), "requires Verilator")
+    def test_riscv_xor(self):
+        self.exercise("riscv_top", "L2/q4", "alu.v", "result <= exor;", "result <= 0;")
+
+    @unittest.skipUnless(shutil.which("iverilog"), "requires Icarus Verilog")
+    def test_jpeg_amplitude(self):
+        self.exercise("jpeg_encoder", "L2/q5", "jpeg_rle.v",
+                      "assign amp    = rz4_amp;", "assign amp    = 0;")
+
+    @unittest.skipUnless(shutil.which("iverilog"), "requires Icarus Verilog")
+    def test_uart_transmit(self):
+        self.exercise("uart", "L2/q2", "uart_tx.v", "assign txd = txd_reg;", "assign txd = 1;")
+
+    @unittest.skipUnless(shutil.which("iverilog"), "requires Icarus Verilog")
+    def test_uart_incomplete_simulation_and_build_error(self):
+        original = PERF / "L2/q2/src"
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp) / "src"
+            shutil.copytree(original, candidate)
+            rtl = candidate / "uart.v"
+            rtl.write_text(rtl.read_text().replace("endmodule", "initial #1000 $finish;\nendmodule"))
+            self.assertIn("incomplete", self.check_rtl("uart", original, candidate, 1))
+            rtl.write_text("invalid Verilog")
+            self.assertIn("FAIL_BUILD_MOD", self.check_rtl("uart", original, candidate, 2))
+
+    def test_missing_testbench_fails(self):
+        original = PERF / "L2/q2/src"
+        self.check_rtl("no_such_design", original, original, 3)
+
+    @unittest.skipUnless(shutil.which("iverilog"), "requires Icarus Verilog")
+    def test_benchmark_requires_pass_before_scoring(self):
+        # Run the actual attempt function with a local agent and a scorer
+        # that would give full credit if the RTL check let it through.
+        source = (ROOT / "eval/eval_ppa_sr.sh").read_text()
+        attempt = source[source.index("run_single_attempt() {"):source.index("# Export functions")]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runner = root / "run.sh"
+            runner.write_text('python() { "$TEST_PYTHON" "$@"; }\n'
+                              'score_task() { echo "1 1.0"; }\n'
+                              + attempt + '\nrun_single_attempt "$@"\n')
+            agent = root / "agent.py"
+            verifier = root / "verify.py"
+            verifier.write_text("")
+            env = dict(os.environ, REPO_ROOT=str(ROOT), TEST_PYTHON=sys.executable,
+                       EQUIV_CHECK_SCRIPT=str(CHECK))
+            for status, edit in [
+                ("PASS", ""),
+                ("FAIL_INFRA", 'Path("src/uart.v").write_text("invalid Verilog")'),
+                ("FAIL_FUNCTIONAL", 'tx = Path("src/uart_tx.v")\n'
+                 'tx.write_text(tx.read_text().replace("assign txd = txd_reg;", "assign txd = 1;"))'),
+            ]:
+                with self.subTest(status=status):
+                    agent.write_text('from pathlib import Path\n'
+                                     'next(Path("config").glob("*.mk")).write_text("export DESIGN_NAME = other")\n'
+                                     + edit)
+                    out = root / status
+                    out.mkdir()
+                    subprocess.run(["bash", runner, PERF / "L2/q2", "L2/q2", "1", out,
+                                    out / "agent.log", root, agent, verifier, "0", "1"],
+                                   check=True, cwd=root, env=env, timeout=60)
+                    self.assertEqual((out / "equiv_status.txt").read_text().strip(), status)
+                    self.assertEqual(int((out / "success.txt").read_text()), int(status == "PASS"))
+                    self.assertEqual(float((out / "vrr.txt").read_text()), float(status == "PASS"))
+
+
+if __name__ == "__main__":
+    unittest.main()

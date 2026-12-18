@@ -16,7 +16,8 @@ hand.
 | KLayout | DRC | 0.30.3 |
 | Docker Engine, usable without `sudo` | PPA | any recent |
 | OpenROAD-flow-scripts (ORFS) and its Docker image | PPA | commit `e19b7a517`, image `openroad/orfs:v3.0-4590-gf1015bb3b` |
-| Icarus Verilog (`iverilog`, `vvp`) | PPA | 11 or 12 |
+| Icarus Verilog (`iverilog`, `vvp`) | PPA except Ibex and RISC-V | 11 or 12 |
+| Verilator, Make and a C++ compiler with coroutine support | Ibex and RISC-V | Verilator 5 with `--binary --timing` |
 | vLLM in its own environment, NVIDIA GPU | local models | one that supports your model |
 | OpenAI API key | `gpt_*` agents | – |
 
@@ -80,17 +81,22 @@ and Yosys from the image. Do not use a newer ORFS: from `26Q2` on,
 flow the agents launch fails. Other versions or images also give PPA numbers
 that differ from the tasks' reference values.
 
-## 5. Icarus Verilog (PPA)
+## 5. RTL simulators (PPA)
 
-The functional checks after each PPA attempt run on the host:
+The scorer simulates the original and submitted RTL on the host. Install
+Icarus Verilog for the non-CPU designs. For `ibex_core` and `riscv_top`,
+install Verilator 5, Make and a compiler such as GCC 11.
 
 ```bash
-sudo apt-get install -y iverilog
+sudo apt-get install -y iverilog verilator build-essential
 iverilog -V && vvp -V
+verilator --version
 ```
 
-Without them, designs with testbenches end as `FAIL_INFRA`. Ubuntu's 11.0
-(22.04) and 12.0 (24.04) both work.
+If the distribution supplies Verilator 4, install a 5.x build with timing
+support before evaluating the CPUs. The CPU tests were exercised with
+Verilator 5.045 and GCC 11.4. A missing simulator or build failure produces
+`FAIL_INFRA` and zero credit.
 
 ## 6. The repository and its Python environment
 
@@ -137,6 +143,8 @@ need no model.
 | Docker without `sudo` | `docker run --rm hello-world` | `Hello from Docker!` |
 | ORFS through Docker | `(cd <ORFS>/flow && export OR_IMAGE=openroad/orfs:v3.0-4590-gf1015bb3b && util/docker_shell openroad -version && util/docker_shell yosys -V)` | both versions |
 | Icarus Verilog | `iverilog -V && vvp -V` | both versions |
+| CPU simulator | `verilator --version` | 5.x |
+| RTL checks | `python3 -B -m unittest -v eval.tests.test_ppa_equiv` | all tests pass with no skips |
 | Python packages | `python -c "import langchain_openai, langgraph, numpy"` | no error |
 
 **DRC tools.** Re-run DRC on an unmodified layout, which has one error:
@@ -188,7 +196,7 @@ the OpenAI API, export `OPENAI_API_KEY` instead and run
 
 | Situation | What to do |
 |---|---|
-| No `sudo` | An administrator has to install the system packages, Docker, KLayout, and Icarus Verilog, and Docker must already work for your account. Conda, the repository, ORFS, and vLLM install in your home directory. |
+| No `sudo` | An administrator has to install the system packages, Docker, KLayout, and the RTL simulators, and Docker must already work for your account. Conda, the repository, ORFS, and vLLM install in your home directory. |
 | A Linux distribution other than Ubuntu | Install the same versions with its package manager; klayout.org has KLayout packages for several distributions. Untested. |
 | macOS, Windows, or ARM | Use an x86_64 Linux machine or virtual machine; the tested setup is x86_64 Ubuntu, and WSL2 is untested. |
 | Another KLayout version is installed | Other projects may rely on it, so ask before replacing it. The DRC tools need 0.30.3 as the `klayout` on `PATH`. |

@@ -4,21 +4,19 @@
 # Usage: check_equiv.sh <orig_src_dir> <mod_src_dir> <design_name>
 #
 # Exit codes:
-#   0  = equivalent (or skipped because no TB exists for this design)
-#   1  = FAIL: output mismatch (agent broke functionality)
+#   0  = simulated and matched
+#   1  = FAIL: modified simulation failed or outputs differed
 #   2  = FAIL: could not build orig or mod design (syntax error etc.)
-#   3  = usage / internal error
+#   3  = usage, missing input or checker error
 #
-# Philosophy: sanity gate, not formal verification. Pipeline-depth changes
-# and handshake-timing changes MUST pass. Only functional divergence fails.
+# These are bounded simulations. Compare CPU memory transactions in order
+# and allow a fixed latency offset for cycle-stamped traces.
 
 set -u
 
 EQUIV_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TB_DIR="$EQUIV_DIR/tb"
 
-# Prefer the more capable simulator if available. (Verilator rejects some of
-# the designs' non-standard constructs, so we stick with iverilog for now.)
 # Language level defaults to 2012 to accept .sv + logic + packages.
 IVERILOG_LANG="${IVERILOG_LANG:-2012}"
 
@@ -31,31 +29,52 @@ ORIG_DIR="$1"
 MOD_DIR="$2"
 DESIGN="$3"
 TB_FILE="$TB_DIR/${DESIGN}_tb.v"
-RUN_DIR="$(mktemp -d -t equiv_${DESIGN}_XXXXXX)"
+RUN_DIR="$(mktemp -d -t equiv_${DESIGN}_XXXXXX)" || exit 3
+ulimit -c 0
 trap 'rm -rf "$RUN_DIR"' EXIT
 
 if [ ! -f "$TB_FILE" ]; then
-    # Designs without a TB are skipped — e.g. ibex_core (iverilog does not
-    # support the SystemVerilog features it uses) or riscv_top (non-standard
-    # wire-driven-from-always constructs iverilog rejects).
-    echo "SKIP: no TB for design '$DESIGN'"
-    exit 0
+    echo "ERROR: no TB for design '$DESIGN'" >&2
+    exit 3
 fi
 if [ ! -d "$ORIG_DIR" ] || [ ! -d "$MOD_DIR" ]; then
     echo "ERROR: missing src dir (orig=$ORIG_DIR mod=$MOD_DIR)" >&2
     exit 3
 fi
 
-# Event-matched TBs diff line-by-line; latency-sweep TBs use compare.py.
 case "$DESIGN" in
-    fsm|ethmac|uart|riscv_top|jpeg_encoder)
-        MODE="sweep" ;;
-    *)
-        MODE="event" ;;
+    ibex_core|riscv_top) MODE="transactions" ;;
+    fsm|ethmac|uart|jpeg_encoder) MODE="sweep" ;;
+    *) MODE="event" ;;
 esac
+
+compile_cpu() {
+    local label="$1" srcdir="$2" out="$3"
+    local args=() file
+    if [ "$DESIGN" = ibex_core ]; then
+        # Match the benchmark's source list. Declare the package before
+        # any module that imports it, and only include the required prim.
+        args+=("-I$srcdir/vendor/lowrisc_ip/prim/rtl" "$srcdir/ibex_pkg.sv")
+        for file in "$srcdir"/*.sv; do
+            [ "$file" = "$srcdir/ibex_pkg.sv" ] || args+=("$file")
+        done
+        args+=("$srcdir/syn/rtl/prim_clock_gating.v")
+    else
+        # The supplied dmem drives we_mem and mem_out procedurally.
+        args+=(-Wno-PROCASSWIRE "$srcdir"/*.v)
+    fi
+    CCACHE_TEMPDIR="$RUN_DIR" CCACHE_DIR="$RUN_DIR/ccache" \
+        timeout 180 verilator --binary --timing -j 2 --top-module equiv_tb \
+        -Wno-fatal --Mdir "$RUN_DIR/${label}_obj" -o "$out" \
+        "${args[@]}" "$TB_DIR/rv32_program.v" "$TB_FILE"
+}
 
 compile() {
     local label="$1" srcdir="$2" out="$3"
+    if [ "$MODE" = transactions ]; then
+        compile_cpu "$label" "$srcdir" "$out"
+        return $?
+    fi
     # Pick up .v and .sv; skip include/ (headers pulled in via `include).
     mapfile -t srcs < <(find "$srcdir" \
         \( -name '*.v' -o -name '*.sv' \) -type f \
@@ -68,30 +87,54 @@ compile() {
     while IFS= read -r d; do
         inc_args+=( -I "$d" )
     done < <(find "$srcdir" -type d)
+    if [ "$DESIGN" = jpeg_encoder ]; then
+        # The JPEG sources use #1 delays without specifying a timescale.
+        # Compile the TB first so the DUT inherits its nanosecond units.
+        srcs=("$TB_FILE" "${srcs[@]}")
+    else
+        srcs+=("$TB_FILE")
+    fi
     iverilog -g"$IVERILOG_LANG" -Wno-timescale -o "$out" "${inc_args[@]}" \
-        -s equiv_tb "${srcs[@]}" "$TB_FILE" 2> "$RUN_DIR/${label}_build.log"
+        -s equiv_tb "${srcs[@]}"
 }
 
 run() {
-    local vvp="$1" log="$2"
-    # Hard wall-clock cap protects against simulation hangs caused by an
-    # agent edit that deadlocks a handshake loop (e.g. req_rdy never asserts).
-    timeout 60 vvp -n "$vvp" +LOG="$log" > "${log}.stdout" 2>&1
+    local binary="$1" log="$2"
+    local command=("$binary")
+    if [ "$MODE" != transactions ]; then command=(vvp -n "$binary"); fi
+    timeout 60 "${command[@]}" +LOG="$log" > "${log}.stdout" 2>&1 || return 1
+    [ -s "$log" ] || return 1
+    case "$DESIGN" in
+        ibex_core|riscv_top|jpeg_encoder|uart)
+            # A premature $finish may otherwise produce a matching prefix.
+            grep -qx EQUIV_DONE "${log}.stdout" || return 1 ;;
+    esac
+    return 0
 }
 
-if ! compile orig "$ORIG_DIR" "$RUN_DIR/orig.vvp"; then
-    echo "FAIL_BUILD_ORIG"; cat "$RUN_DIR/orig_build.log" >&2; exit 2
-fi
-if ! compile mod "$MOD_DIR" "$RUN_DIR/mod.vvp"; then
-    echo "FAIL_BUILD_MOD"; cat "$RUN_DIR/mod_build.log" >&2; exit 2
-fi
-run "$RUN_DIR/orig.vvp" "$RUN_DIR/orig.log"
-run "$RUN_DIR/mod.vvp"  "$RUN_DIR/mod.log"
+for label in orig mod; do
+    srcdir="$ORIG_DIR"
+    if [ "$label" = mod ]; then srcdir="$MOD_DIR"; fi
+    if ! compile "$label" "$srcdir" "$RUN_DIR/$label.sim" > "$RUN_DIR/$label.build" 2>&1; then
+        echo "FAIL_BUILD_${label^^}"
+        tail -60 "$RUN_DIR/$label.build" >&2
+        exit 2
+    fi
+    if ! run "$RUN_DIR/$label.sim" "$RUN_DIR/$label.log"; then
+        echo "FAIL: $label simulation failed or incomplete"
+        tail -20 "$RUN_DIR/$label.log.stdout" >&2
+        if [ "$label" = orig ]; then exit 3; fi
+        exit 1
+    fi
+done
 
-if [ ! -s "$RUN_DIR/orig.log" ] || [ ! -s "$RUN_DIR/mod.log" ]; then
-    echo "FAIL: empty log (tb didn't produce output)"
-    echo "-- orig stdout --"; cat "$RUN_DIR/orig.log.stdout"
-    echo "-- mod stdout --";  cat "$RUN_DIR/mod.log.stdout"
+if [ "$MODE" = transactions ]; then
+    if cmp -s "$RUN_DIR/orig.log" "$RUN_DIR/mod.log"; then
+        echo "PASS: $(wc -l < "$RUN_DIR/orig.log") transactions matched"
+        exit 0
+    fi
+    echo "FAIL: transaction mismatch"
+    diff "$RUN_DIR/orig.log" "$RUN_DIR/mod.log" | head -20
     exit 1
 fi
 

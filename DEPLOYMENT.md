@@ -16,7 +16,7 @@ that are still up to you. To install by hand, follow [INSTALL.md](INSTALL.md).
 ```text
 Deploy PostEDA-Bench (https://github.com/pengjas/posteda-bench) on this machine: install every prerequisite in its INSTALL.md so that I can start an evaluation as soon as you finish. Work safely:
 
-1. Inspect before changing anything: OS and CPU architecture, free disk space, whether I can use sudo, and which components from INSTALL.md are already installed, at which versions (git, jq, bc, xauth, conda, Docker and whether it works for me without sudo, KLayout, Icarus Verilog, an OpenROAD-flow-scripts checkout and its Docker image, NVIDIA GPUs, vLLM). If the repository is not in the current directory, ask me where to clone it. Then read INSTALL.md: it has the exact versions, commands, and checks, and what to do in unusual setups.
+1. Inspect before changing anything: OS and CPU architecture, free disk space, whether I can use sudo, and which components from INSTALL.md are already installed, at which versions (git, jq, bc, xauth, conda, Docker and whether it works for me without sudo, KLayout, Icarus Verilog, Verilator, an OpenROAD-flow-scripts checkout and its Docker image, NVIDIA GPUs, vLLM). If the repository is not in the current directory, ask me where to clone it. Then read INSTALL.md: it has the exact versions, commands, and checks, and what to do in unusual setups.
 2. Show me what is already there and what you will install. Ask me, in one message, what only I can decide: how I will run models (vLLM on this machine, with which model and GPU, and/or the OpenAI API) and any install location you are unsure of.
 3. Install what is missing as INSTALL.md describes. Before running anything with sudo, show me the commands and ask (one request may cover a group of related commands); if sudo needs a password you cannot enter, give me the commands to run and wait. Also ask before adding me to the docker group, before accepting any license or terms of service, before editing shell startup files, before any download over 1 GB, and before using a GPU. Never remove, downgrade, or overwrite existing software, conda environments, or checkouts: install side by side, and ask me when something conflicts. Download only from the sources INSTALL.md names, never pipe a downloaded script into a shell, and never write an API key into a file or print it.
 4. Set OPENROAD_FLOW_DIR and OR_IMAGE in eval/eval_ppa_config.sh, and for vLLM also MODEL, GPUS, and VLLM in scripts/serve_vllm.sh.
@@ -96,6 +96,15 @@ files: `modified.gds`, `report.lyrdb`, and the connectivity check's
 `lvl_status.txt` and `lvl.json` for DRC; `config/`, `reports/`, `logs/`, and
 the functional check's `equiv.log` for PPA.
 
+PPA scoring requires a completed RTL simulation with matching outputs.
+Ibex and RISC-V execute a short program in Verilator and compare memory
+transactions. Icarus Verilog handles the other designs, including JPEG
+image blocks and UART frames. These simulations sample behavior and cannot
+prove equivalence for every input. The scorer records `FAIL_FUNCTIONAL` for
+a mismatch or an incomplete candidate simulation and `FAIL_INFRA` for
+missing inputs, build errors or a failed reference simulation. Both outcomes
+give zero success and zero VRR.
+
 DRC scoring requires the conservative screen in `eval/connectivity_gate.py`.
 It enforces all three LVL tiers, including the device comparison on hierarchical
 layouts, and rejects errors, timeouts, incomplete evidence, and unresolved
@@ -121,4 +130,5 @@ attempt's first verdict is kept in its `pre_rescore/` folder.
 | `fail (no output)` | DRC: the agent never ran a DRC check, often because it ran out of iterations first (see the end of `agent_run.log`) |
 | `fail (targets not met)` | PPA: the final flow missed a target; `info.json` has the final metrics next to the targets |
 | `fail (no reports generated)` | PPA: the agent's last OpenROAD run did not finish, so there are no final metrics |
-| `fail (functional equivalence)` | PPA: the agent's RTL edits changed what the design computes (`equiv.log`) |
+| `fail (functional equivalence)` | PPA simulation results differed or the candidate simulation did not finish |
+| `fail (RTL verification unavailable)` | The PPA checker could not build the RTL or run the reference simulation. See `equiv.log` |

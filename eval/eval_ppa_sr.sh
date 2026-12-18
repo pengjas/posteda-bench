@@ -86,9 +86,7 @@ SCORER_SCRIPT="$REPO_ROOT/eval/ppa_score.py"
 # FlowVariables documentation
 FLOW_VARIABLES_DOC="$REPO_ROOT/eval/FlowVariables.md"
 
-# Post-agent RTL functional-equivalence sanity check (event-match + latency-sweep).
-# Pipeline-depth and handshake-timing changes PASS; only functional divergence
-# (wrong logic, broken FSM, etc.) FAILs.
+# Require a completed RTL check before scoring PPA metrics.
 EQUIV_CHECK_SCRIPT="$REPO_ROOT/eval/equiv/check_equiv.sh"
 
 # Optional trajectory analyzer + summarizer. Skipped silently if absent.
@@ -342,39 +340,34 @@ run_single_attempt() {
     local verifier_log="$current_result_dir/verifier.log"
 
     # --- RTL functional-equivalence sanity check ---
-    # Runs only when we have a snapshot of the original src and the agent's
-    # (possibly modified) ./src. DESIGN_NAME is parsed from config/*.mk.
-    # If the design has no TB (e.g. ibex_core with external RTL), we get SKIP
-    # (exit 0) and treat it as PASS.
-    local equiv_status="SKIP"
-    if [ -d "$current_result_dir/_orig_src" ] && [ -d "./src" ]; then
-        local design_name=""
-        if ls ./config/*.mk >/dev/null 2>&1; then
-            design_name=$(grep -h "^export DESIGN_NAME" ./config/*.mk 2>/dev/null \
-                          | head -1 | awk -F= '{print $2}' | tr -d ' \t')
+    # Select the testbench from the original task even if the agent edited
+    # DESIGN_NAME. A missing checker, source tree or simulator cannot pass.
+    local equiv_status="FAIL_INFRA" design_name equiv_rc
+    design_name=$(awk -F= '/^export DESIGN_NAME[[:space:]]*=/ {
+        gsub(/[[:space:]]/, "", $2); print $2; exit
+    }' "$task_path_abs"/config/*.mk 2>/dev/null)
+    if [ -n "$design_name" ] && [ -f "$EQUIV_CHECK_SCRIPT" ]; then
+        bash "$EQUIV_CHECK_SCRIPT" \
+            "$current_result_dir/_orig_src" "./src" "$design_name" &> "$equiv_log"
+        equiv_rc=$?
+        if [ "$equiv_rc" -eq 0 ] && grep -q '^PASS:' "$equiv_log"; then
+            equiv_status="PASS"
+        elif [ "$equiv_rc" -eq 1 ]; then
+            equiv_status="FAIL_FUNCTIONAL"
         fi
-        if [ -n "$design_name" ] && [ -x "$EQUIV_CHECK_SCRIPT" ]; then
-            bash "$EQUIV_CHECK_SCRIPT" \
-                "$current_result_dir/_orig_src" "./src" "$design_name" \
-                &> "$equiv_log"
-            local equiv_rc=$?
-            if [ "$equiv_rc" -eq 0 ]; then
-                equiv_status="PASS"
-            elif [ "$equiv_rc" -eq 1 ]; then
-                equiv_status="FAIL_FUNCTIONAL"
-            else
-                equiv_status="FAIL_INFRA"   # build error / usage / missing input
-            fi
-        fi
+    else
+        echo "Missing DESIGN_NAME or RTL checker" > "$equiv_log"
     fi
     echo "$equiv_status" > "$equiv_status_file"
 
-    # Short-circuit on functional-equivalence failure: the PPA numbers are
-    # meaningless if the agent broke the design. Skip OpenROAD scoring entirely.
-    if [ "$equiv_status" = "FAIL_FUNCTIONAL" ]; then
+    if [ "$equiv_status" != "PASS" ]; then
         echo "0" > "$success_file"
         echo "0.0" > "$vrr_file"
-        attempt_status="fail (functional equivalence)"
+        if [ "$equiv_status" = "FAIL_FUNCTIONAL" ]; then
+            attempt_status="fail (functional equivalence)"
+        else
+            attempt_status="fail (RTL verification unavailable)"
+        fi
         cp ./info.json "$current_result_dir/" 2>/dev/null
         cp -r ./reports "$current_result_dir/" 2>/dev/null
         cp -r ./results "$current_result_dir/" 2>/dev/null
