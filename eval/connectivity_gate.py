@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Conservative adapter around the unchanged research LVL checker.
+"""Conservative adapter around the ASAP7 LVL checker.
 
 This screens for mismatches under the supplied extraction model; it is not
 signoff LVS. Unchecked or failed checks never become connectivity successes.

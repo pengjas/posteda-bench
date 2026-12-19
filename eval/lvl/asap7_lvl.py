@@ -550,7 +550,7 @@ def net_signatures(nl, top_name, keymap=None):
         if net.name: named.append((net.name, tuple(terms)))
     return sigs, named
 
-def master_fingerprints(nl, top_name):
+def master_fingerprints(nl, top_name, devices_extracted):
     """Per-cell-master fingerprint of the INTERNAL net graph.  Needed because the
        top-level (instance,pin) signature is blind to edits inside a cell master.
        Aggregated as a SET so a '$0' clone cannot overwrite its original."""
@@ -564,12 +564,30 @@ def master_fingerprints(nl, top_name):
             if nm: names.append(nm)
             else: anon += 1
         pins = sorted(names) + ["#anon"] * anon      # renumber-invariant
-        degs = sorted((n.pin_count(), n.terminal_count(), n.subcircuit_pin_count())
-                      for n in c.each_net())
-        key = json.dumps({"pins": pins, "n_nets": sum(1 for _ in c.each_net()),
-                          "deg": [list(d) for d in degs]}, sort_keys=True)
+        degs = []
+        for n in c.each_net():
+            degree = (n.pin_count(), n.terminal_count(), n.subcircuit_pin_count())
+            # Separating dummy poly from a contact can leave an isolated fragment.
+            # Only trust zero terminal counts when devices were extracted on both sides.
+            if devices_extracted and not any(degree) and not n.name:
+                continue
+            degs.append(degree)
+        key = json.dumps({"pins": pins, "n_nets": len(degs),
+                          "deg": sorted(degs)}, sort_keys=True)
         fp.setdefault(norm_master(c.name), set()).add(key)
     return {k: sorted(v) for k, v in fp.items()}
+
+def unique_named_nets(nl, top_name):
+    """Return only unambiguous top-level labels for the LVS comparison."""
+    top = nl.circuit_by_name(top_name)
+    if top is None:
+        return {}
+    nets = {}
+    for net in top.each_net():
+        name = net.name
+        if name:
+            nets[name] = net if name not in nets else None
+    return {name: net for name, net in nets.items() if net is not None}
 
 def device_summary(nl):
     per = {}
@@ -781,7 +799,9 @@ try:
         if lbl_bad: fail.append("T2 labelled net(s) rewired: %s" % lbl_bad[:5])
         if lbl_detached: warn.append("T2 label(s) no longer on any connected net: %s" % lbl_detached[:5])
         if lbl_attached: warn.append("T2 label(s) newly attached to a net: %s" % lbl_attached[:5])
-        fpA, fpB = master_fingerprints(nlA, topA.name), master_fingerprints(nlB, topB.name)
+        devices_extracted = A["dev"] and B["dev"]
+        fpA = master_fingerprints(nlA, topA.name, devices_extracted)
+        fpB = master_fingerprints(nlB, topB.name, devices_extracted)
         mdiff = {k: [fpA.get(k), fpB.get(k)] for k in sorted(set(fpA) | set(fpB))
                  if fpA.get(k) != fpB.get(k)}
         res["t2"]["masters_changed"] = sorted(mdiff)[:10]
@@ -840,7 +860,7 @@ try:
             (skipped_hard if t3_hard else advisory).append(msg); warn.append(msg)
         else:
             cmp_ = pya.NetlistComparer()
-            cmp_.dont_consider_net_names = True
+            cmp_.dont_consider_net_names = False
             for nl_ in (nlA, nlB):
                 nl_.combine_devices(); nl_.make_top_level_pins(); nl_.purge()
             # Transistor W/L are GEOMETRY and a legal DRC fix is allowed to change
@@ -864,13 +884,20 @@ try:
                     for c in [c for c in nl_.each_circuit()
                               if norm_master(c.name) in cloned and c.name != tn]:
                         nl_.flatten_circuit(c)
+            # Symmetric outputs can have several valid graph matches. Require a
+            # name-preserving match rather than rejecting an arbitrary permutation.
+            namedA = unique_named_nets(nlA, topA.name)
+            namedB = unique_named_nets(nlB, topB.name)
+            common_names = sorted(namedA.keys() & namedB.keys())
+            for name in common_names:
+                cmp_.same_nets(namedA[name], namedB[name], True)
+            res["t3"]["required_top_net_pairs"] = len(common_names)
             xref = pya.NetlistCrossReference()
             ok = cmp_.compare(nlA, nlB, xref)
             res["t3"]["netlist_comparer_equal"] = bool(ok)
             if not ok: t3f.append("T3 NetlistComparer: netlists NOT equivalent")
-            # named-net cross-reference: a net NAMED in gold must map to the same name in
-            # gate.  Catches a pin-text swap, which tier 2 cannot see on a flat cell
-            # because its terminal key has 1 um resolution.
+            # Still check every named gold net, including internal and duplicate
+            # names that could not be constrained before comparison.
             viol = []
             try:
                 for cp in xref.each_circuit_pair():
