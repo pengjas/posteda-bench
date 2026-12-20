@@ -2,6 +2,7 @@
 // done pulses after ~16 cycles of start. Event-match on done rising.
 `timescale 1ns/1ps
 module equiv_tb;
+    localparam integer REQUESTS = 200;
     reg         clk, rst_n, start;
     reg  [15:0] ain, bin;
     wire [31:0] yout;
@@ -32,22 +33,22 @@ module equiv_tb;
         done_d = 0; fired = 0;
         #23 rst_n = 1;
 
-        // One multiplication per "transaction": start=1, wait for done, then start=0 briefly.
-        for (i = 0; i < 200; i = i + 1) begin
-            @(posedge clk);
+        // Set operands and start before the DUT samples them on the rising edge.
+        // Preserve the 20 active clocks and two idle clocks between requests.
+        for (i = 0; i < REQUESTS; i = i + 1) begin
+            @(negedge clk);
             ain = $random(seed);
             bin = $random(seed);
             start = 1;
-            // wait for done to rise
-            repeat (20) begin
-                @(posedge clk);
-                if (done) i = i; // no-op, placeholder
-            end
+            repeat (20) @(negedge clk);
             start = 0;
-            @(posedge clk);
+            @(negedge clk);
         end
-        repeat (50) @(posedge clk);
+        repeat (50) @(negedge clk);
         $fclose(fd);
+        if (fired != REQUESTS)
+            $fatal(1, "Expected %0d multiplication responses, received %0d", REQUESTS, fired);
+        $display("EQUIV_DONE");
         $finish;
     end
 endmodule

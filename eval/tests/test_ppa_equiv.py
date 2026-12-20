@@ -20,7 +20,7 @@ class EquivalenceTests(unittest.TestCase):
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         if expected == 0:
             self.assertIn("PASS:", result.stdout)
-        return result.stdout
+        return result.stdout + result.stderr
 
     def exercise(self, design, task, file, old, new):
         original = PERF / task / "src"
@@ -52,6 +52,37 @@ class EquivalenceTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("iverilog"), "requires Icarus Verilog")
     def test_uart_transmit(self):
         self.exercise("uart", "L2/q2", "uart_tx.v", "assign txd = txd_reg;", "assign txd = 1;")
+
+    @unittest.skipUnless(shutil.which("iverilog"), "requires Icarus Verilog")
+    def test_arithmetic_stimulus_and_complete_results(self):
+        cases = (
+            ("adder_pipe_64bit", "ppa_multi/L1/q15", "i_en or adda or addb",
+             "result", "o_en", 1000),
+            ("multi_16bit", "ppa_mono/power/L2/q4", "start or ain or bin",
+             "yout", "done", 200),
+        )
+        for design, rel, inputs, data, valid, expected in cases:
+            with self.subTest(design=design), tempfile.TemporaryDirectory() as tmp:
+                original = ROOT / "benchmark/ppa_bench" / rel / "src"
+                rtl = Path(tmp) / (design + ".v")
+                source = (original / rtl.name).read_text()
+                # Comparing two identical designs alone can hide the stimulus race.
+                monitor = f"""
+    always @({inputs}) if (rst_n && clk) $fatal(1, "Input changed during high clock");
+    integer responses = 0;
+    always @(posedge clk) if ({valid}) responses <= responses + 1;
+"""
+                def run(extra, rc):
+                    rtl.write_text(source.replace("endmodule", monitor + extra + "\nendmodule"))
+                    return self.check_rtl(design, original, rtl.parent, rc)
+
+                self.assertIn(f"PASS: {expected} events matched", run("", 0))
+                self.assertIn("mismatch", run(f"initial force {data} = 0;", 1))
+                # A matching prefix with the last result missing must fail.
+                drop = f"always @(negedge clk) if (responses == {expected - 1}) force {valid} = 0;"
+                self.assertIn(f"received {expected - 1}", run(drop, 1))
+                early = "initial begin repeat (600) @(negedge clk); $finish; end"
+                self.assertIn("incomplete", run(early, 1))
 
     @unittest.skipUnless(shutil.which("iverilog"), "requires Icarus Verilog")
     def test_gcd_registered_handshake(self):

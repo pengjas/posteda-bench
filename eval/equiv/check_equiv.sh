@@ -105,7 +105,7 @@ run() {
     timeout 60 "${command[@]}" +LOG="$log" > "${log}.stdout" 2>&1 || return 1
     [ -s "$log" ] || return 1
     case "$DESIGN" in
-        gcd|ibex_core|riscv_top|jpeg_encoder|uart)
+        adder_pipe_64bit|multi_16bit|gcd|ibex_core|riscv_top|jpeg_encoder|uart)
             # A premature $finish may otherwise produce a matching prefix.
             grep -qx EQUIV_DONE "${log}.stdout" || return 1 ;;
     esac

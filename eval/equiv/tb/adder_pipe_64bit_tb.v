@@ -1,7 +1,8 @@
 // adder_pipe_64bit: clk, rst_n (async), i_en, adda[63:0], addb[63:0], result[64:0], o_en.
-// Event-match on o_en rising: log result.
+// Log one result per clock while o_en is asserted.
 `timescale 1ns/1ps
 module equiv_tb;
+    localparam integer REQUESTS = 1000;
     reg         clk, rst_n, i_en;
     reg  [63:0] adda, addb;
     wire [64:0] result;
@@ -34,18 +35,22 @@ module equiv_tb;
         fired = 0;
         #23 rst_n = 1;
 
-        for (i = 0; i < 1000; i = i + 1) begin
-            @(posedge clk);
+        // Hold inputs stable across each rising edge, independent of DUT ordering.
+        for (i = 0; i < REQUESTS; i = i + 1) begin
+            @(negedge clk);
             adda = {$random(seed), $random(seed)};
             addb = {$random(seed), $random(seed)};
             i_en = 1;
         end
-        @(posedge clk);
+        @(negedge clk);
         i_en = 0;
 
         // Drain pipeline
-        repeat (200) @(posedge clk);
+        repeat (200) @(negedge clk);
         $fclose(fd);
+        if (fired != REQUESTS)
+            $fatal(1, "Expected %0d sums, received %0d", REQUESTS, fired);
+        $display("EQUIV_DONE");
         $finish;
     end
 endmodule
