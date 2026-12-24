@@ -354,6 +354,9 @@ run_single_attempt() {
             equiv_status="PASS"
         elif [ "$equiv_rc" -eq 1 ]; then
             equiv_status="FAIL_FUNCTIONAL"
+        elif [ "$equiv_rc" -eq 2 ] && [ "$(head -n 1 "$equiv_log")" = "FAIL_BUILD_MOD" ]; then
+            # Reference compilation failures also exit 2 and remain infrastructure errors.
+            equiv_status="FAIL_BUILD_MOD"
         fi
     else
         echo "Missing DESIGN_NAME or RTL checker" > "$equiv_log"
@@ -365,6 +368,8 @@ run_single_attempt() {
         echo "0.0" > "$vrr_file"
         if [ "$equiv_status" = "FAIL_FUNCTIONAL" ]; then
             attempt_status="fail (functional equivalence)"
+        elif [ "$equiv_status" = "FAIL_BUILD_MOD" ]; then
+            attempt_status="fail (submitted RTL failed to compile)"
         else
             attempt_status="fail (RTL verification unavailable)"
         fi
@@ -588,7 +593,7 @@ declare -A ppa_type_failures
 declare -A ppa_type_task_count
 
 # Equivalence-check outcomes pooled across all runs.
-declare -A equiv_outcome_count   # PASS|SKIP|FAIL_FUNCTIONAL|FAIL_INFRA -> count
+declare -A equiv_outcome_count   # PASS|SKIP|FAIL_FUNCTIONAL|FAIL_BUILD_MOD|FAIL_INFRA -> count
 
 # Per-attempt record for the final individual report
 declare -a individual_results=()
@@ -1151,7 +1156,7 @@ emit_level_stats() {
     echo "=============================================================="
     printf "%-20s %s\n" "Outcome" "Count"
     echo "--------------------------------------------------------------"
-    for k in PASS SKIP FAIL_FUNCTIONAL FAIL_INFRA UNKNOWN; do
+    for k in PASS SKIP FAIL_FUNCTIONAL FAIL_BUILD_MOD FAIL_INFRA UNKNOWN; do
         printf "%-20s %d\n" "$k" "${equiv_outcome_count[$k]:-0}"
     done
     echo "=============================================================="

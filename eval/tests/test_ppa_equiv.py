@@ -159,15 +159,19 @@ endmodule"""))
             agent = root / "agent.py"
             verifier = root / "verify.py"
             verifier.write_text("")
-            env = dict(os.environ, REPO_ROOT=str(ROOT), TEST_PYTHON=sys.executable,
-                       EQUIV_CHECK_SCRIPT=str(CHECK))
+            env = dict(os.environ, REPO_ROOT=str(ROOT), TEST_PYTHON=sys.executable)
             for status, edit in [
                 ("PASS", ""),
-                ("FAIL_INFRA", 'Path("src/uart.v").write_text("invalid Verilog")'),
+                ("FAIL_BUILD_MOD", 'Path("src/uart.v").write_text("invalid Verilog")'),
+                ("FAIL_INFRA", ""),
                 ("FAIL_FUNCTIONAL", 'tx = Path("src/uart_tx.v")\n'
                  'tx.write_text(tx.read_text().replace("assign txd = txd_reg;", "assign txd = 1;"))'),
             ]:
                 with self.subTest(status=status):
+                    checker = CHECK
+                    if status == "FAIL_INFRA":
+                        checker = root / "broken-reference.sh"
+                        checker.write_text("echo FAIL_BUILD_ORIG\nexit 2\n")
                     agent.write_text('from pathlib import Path\n'
                                      'next(Path("config").glob("*.mk")).write_text("export DESIGN_NAME = other")\n'
                                      + edit)
@@ -175,8 +179,13 @@ endmodule"""))
                     out.mkdir()
                     subprocess.run(["bash", runner, PERF / "L2/q2", "L2/q2", "1", out,
                                     out / "agent.log", root, agent, verifier, "0", "1"],
-                                   check=True, cwd=root, env=env, timeout=60)
+                                   check=True, cwd=root, timeout=60,
+                                   env=dict(env, EQUIV_CHECK_SCRIPT=str(checker)))
                     self.assertEqual((out / "equiv_status.txt").read_text().strip(), status)
+                    if status == "FAIL_BUILD_MOD":
+                        self.assertIn("submitted RTL failed to compile", (out / "status.txt").read_text())
+                    if status == "FAIL_INFRA":
+                        self.assertIn("RTL verification unavailable", (out / "status.txt").read_text())
                     self.assertEqual(int((out / "success.txt").read_text()), int(status == "PASS"))
                     self.assertEqual(float((out / "vrr.txt").read_text()), float(status == "PASS"))
 
