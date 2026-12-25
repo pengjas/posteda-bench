@@ -1,12 +1,14 @@
-The design has completed the OpenROAD flow, but effective period and power are not met.
+The design has completed the OpenROAD flow, but effective period, power, and area are not met.
 
-Current effective_period: 726.97 ps
+Current effective_period: 748.98 ps
 Target effective_period: <= 511 ps
 
-Current power: 0.0219 W
+Current power: 0.0278 W
 Target power: <= 0.019 W
 
-Additionally, the following constraints must be maintained (already satisfied by the current design):
-- Keep area <= 2534 um^2 (current: 2532.71 um^2)
+Current area: 2812.39 um^2
+Target area: <= 2534 um^2
 
 Analyze any available files and optimize the design configuration or timing constraints in `config/.mk` and `config/.sdc` or Verilog source code in `src/` to meet the targets. You may reference `FlowVariables.md` for available tuning options.
+
+Preserve the multiplier interface and results, including signed zeros, subnormals, infinities and NaNs. With inputs held constant, the result must settle within 40 clock cycles and stay stable for the next eight. Both RTL and the synthesized netlist are checked.

@@ -105,6 +105,14 @@ a mismatch or an incomplete candidate simulation and `FAIL_INFRA` for
 missing inputs, build errors or a failed reference simulation. Both outcomes
 give zero success and zero VRR.
 
+The 16 `float_multi` tasks also require the synthesized ASAP7 netlist to match
+the reference RTL on 100 random and 16 directed products. The check includes
+signed zeros, subnormals, infinities and NaNs. It allows 40 clocks for each
+result and checks stability for eight more clocks. An agent must retain the
+synthesized netlist from its final flow. A mismatch records `FAIL_NETLIST`.
+An absent netlist or unavailable cell library records `FAIL_INFRA`. Both score
+zero. The corrected multiplier has new baselines and unchanged targets.
+
 DRC scoring requires the conservative screen in `eval/connectivity_gate.py`.
 It enforces all three LVL tiers, including the device comparison on hierarchical
 layouts, and rejects errors, timeouts, incomplete evidence, and unresolved

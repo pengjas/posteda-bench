@@ -1,7 +1,7 @@
 {
     "target_power": 0.025,
     "target_effective_period": 502,
-    "initial_power": 0.0219,
-    "initial_effective_period": 726.97,
+    "initial_power": 0.0278,
+    "initial_effective_period": 748.98,
     "num_iterations": 2
 }

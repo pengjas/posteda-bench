@@ -105,7 +105,7 @@ run() {
     timeout 60 "${command[@]}" +LOG="$log" > "${log}.stdout" 2>&1 || return 1
     [ -s "$log" ] || return 1
     case "$DESIGN" in
-        adder_pipe_64bit|multi_16bit|gcd|ibex_core|riscv_top|jpeg_encoder|uart)
+        adder_pipe_64bit|multi_16bit|float_multi|gcd|ibex_core|riscv_top|jpeg_encoder|uart)
             # A premature $finish may otherwise produce a matching prefix.
             grep -qx EQUIV_DONE "${log}.stdout" || return 1 ;;
     esac
@@ -128,7 +128,7 @@ for label in orig mod; do
     fi
 done
 
-if [ "$MODE" = transactions ]; then
+if [ "$MODE" = transactions ] || [ "$DESIGN" = float_multi ]; then
     if cmp -s "$RUN_DIR/orig.log" "$RUN_DIR/mod.log"; then
         echo "PASS: $(wc -l < "$RUN_DIR/orig.log") transactions matched"
         exit 0

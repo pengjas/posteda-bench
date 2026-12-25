@@ -342,7 +342,7 @@ run_single_attempt() {
     # --- RTL functional-equivalence sanity check ---
     # Select the testbench from the original task even if the agent edited
     # DESIGN_NAME. A missing checker, source tree or simulator cannot pass.
-    local equiv_status="FAIL_INFRA" design_name equiv_rc
+    local equiv_status="FAIL_INFRA" design_name equiv_rc netlist_log=""
     design_name=$(awk -F= '/^export DESIGN_NAME[[:space:]]*=/ {
         gsub(/[[:space:]]/, "", $2); print $2; exit
     }' "$task_path_abs"/config/*.mk 2>/dev/null)
@@ -361,6 +361,20 @@ run_single_attempt() {
     else
         echo "Missing DESIGN_NAME or RTL checker" > "$equiv_log"
     fi
+    # The multiplier can simulate correctly even when its synthesized gates
+    # do not. Check the netlist collected from the same flow as the reports.
+    if [ "$equiv_status" = "PASS" ] && [ "$design_name" = "float_multi" ]; then
+        netlist_log="$current_result_dir/netlist.log"
+        bash "$REPO_ROOT/eval/equiv/check_float_netlist.sh" \
+            "$task_path_abs/src" "$work_dir/results/1_2_yosys.v" "$OR_IMAGE" "$OPENROAD_FLOW_DIR" \
+            &> "$netlist_log"
+        equiv_rc=$?
+        if [ "$equiv_rc" -eq 1 ]; then
+            equiv_status="FAIL_NETLIST"
+        elif [ "$equiv_rc" -ne 0 ] || ! grep -q '^PASS:' "$netlist_log"; then
+            equiv_status="FAIL_INFRA"
+        fi
+    fi
     echo "$equiv_status" > "$equiv_status_file"
 
     if [ "$equiv_status" != "PASS" ]; then
@@ -368,8 +382,12 @@ run_single_attempt() {
         echo "0.0" > "$vrr_file"
         if [ "$equiv_status" = "FAIL_FUNCTIONAL" ]; then
             attempt_status="fail (functional equivalence)"
+        elif [ "$equiv_status" = "FAIL_NETLIST" ]; then
+            attempt_status="fail (synthesized multiplier mismatch)"
         elif [ "$equiv_status" = "FAIL_BUILD_MOD" ]; then
             attempt_status="fail (submitted RTL failed to compile)"
+        elif [ -n "$netlist_log" ]; then
+            attempt_status="fail (netlist verification unavailable)"
         else
             attempt_status="fail (RTL verification unavailable)"
         fi
@@ -593,7 +611,7 @@ declare -A ppa_type_failures
 declare -A ppa_type_task_count
 
 # Equivalence-check outcomes pooled across all runs.
-declare -A equiv_outcome_count   # PASS|SKIP|FAIL_FUNCTIONAL|FAIL_BUILD_MOD|FAIL_INFRA -> count
+declare -A equiv_outcome_count   # PASS|SKIP|FAIL_FUNCTIONAL|FAIL_NETLIST|FAIL_BUILD_MOD|FAIL_INFRA -> count
 
 # Per-attempt record for the final individual report
 declare -a individual_results=()
@@ -1152,11 +1170,11 @@ emit_level_stats() {
 
     # Equivalence-check outcomes (pooled across all runs)
     echo "=============================================================="
-    echo "RTL Functional-Equivalence Check Outcomes (pooled)"
+    echo "Functional-Equivalence Check Outcomes (pooled)"
     echo "=============================================================="
     printf "%-20s %s\n" "Outcome" "Count"
     echo "--------------------------------------------------------------"
-    for k in PASS SKIP FAIL_FUNCTIONAL FAIL_BUILD_MOD FAIL_INFRA UNKNOWN; do
+    for k in PASS SKIP FAIL_FUNCTIONAL FAIL_NETLIST FAIL_BUILD_MOD FAIL_INFRA UNKNOWN; do
         printf "%-20s %d\n" "$k" "${equiv_outcome_count[$k]:-0}"
     done
     echo "=============================================================="

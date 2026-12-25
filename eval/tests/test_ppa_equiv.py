@@ -140,6 +140,93 @@ endmodule"""))
             rtl.write_text("invalid Verilog")
             self.assertIn("FAIL_BUILD_MOD", self.check_rtl("uart", original, candidate, 2))
 
+    @unittest.skipUnless(shutil.which("iverilog"), "requires Icarus Verilog")
+    def test_multiplier_reference(self):
+        # A binary32 product needs at most 48 bits of precision. Python's
+        # binary64 holds it exactly until packing back to binary32.
+        import math
+        import random
+        import struct
+
+        def product(a, b):
+            def decode(x):
+                return struct.unpack(">f", x.to_bytes(4, "big"))[0]
+            value = decode(a) * decode(b)
+            if math.isnan(value):
+                return 0xffc00000
+            try:
+                return int.from_bytes(struct.pack(">f", value), "big")
+            except OverflowError:
+                return 0xff800000 if value < 0 else 0x7f800000
+
+        tasks = sorted((ROOT / "benchmark/ppa_bench").glob("**/src/float_multi.v"))
+        self.assertEqual(len(tasks), 16)
+        self.assertEqual(len({p.read_bytes() for p in tasks}), 1)
+        edges = [0, 1, 3, 0x00400000, 0x007fffff, 0x00800000, 0x3f000000,
+                 0x3f800000, 0x3f800001, 0x40000000, 0x7f7fffff, 0x7f800000, 0x7fb41dff]
+        edges += [v | 0x80000000 for v in edges]
+        rng = random.Random(55)
+        cases = [(a, b) for a in edges for b in edges]
+        cases.extend((rng.getrandbits(32), rng.getrandbits(32)) for _ in range(1000))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pairs").write_text("".join(
+                f"{a:08x} {b:08x} {product(a, b):08x}\n" for a, b in cases))
+            (root / "probe.v").write_text("""
+module probe;
+    reg clk = 0, rst = 1;
+    reg [31:0] a, b, expected;
+    wire [31:0] z;
+    integer fd, n = 0;
+    float_multi dut(clk, rst, a, b, z);
+    always #5 clk = ~clk;
+    initial begin
+        fd = $fopen("pairs", "r");
+        repeat (2) @(negedge clk);
+        rst = 0;
+        while ($fscanf(fd, "%h %h %h", a, b, expected) == 3) begin
+            repeat (8) @(negedge clk);
+            if (z !== expected) $fatal(1, "%h * %h got %h expected %h", a, b, z, expected);
+            n = n + 1;
+        end
+        $display("Checked %0d products", n);
+        $finish;
+    end
+endmodule
+""")
+            subprocess.run(["iverilog", "-g2012", "-s", "probe", "-o", "sim",
+                            "probe.v", tasks[0]], cwd=root, timeout=30, check=True)
+            result = subprocess.run(["vvp", "-n", "sim"], cwd=root, timeout=30,
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn(f"Checked {len(cases)} products", result.stdout)
+
+    @unittest.skipUnless(shutil.which("iverilog"), "requires Icarus Verilog")
+    def test_multiplier_latency_and_unstable_output(self):
+        src = ROOT / "benchmark/ppa_bench/ppa_multi/L2/q16/src"
+        with tempfile.TemporaryDirectory() as tmp:
+            rtl = Path(tmp) / "float_multi.v"
+            original = (src / rtl.name).read_text()
+            # A fixed five-cycle delay used to fail on the NaN at event 71.
+            delayed = original.replace("module float_multi(", "module core(") + """
+module float_multi(input clk, rst, input [31:0] a, b, output [31:0] z);
+    wire [31:0] raw;
+    core dut(clk, rst, a, b, raw);
+    reg [159:0] pipe;
+    always @(posedge clk) pipe <= {pipe[127:0], raw};
+    assign z = pipe[159:128];
+endmodule
+"""
+            rtl.write_text(delayed)
+            self.assertIn("116 transactions matched", self.check_rtl("float_multi", src, tmp, 0))
+            rtl.write_text(original.replace("endmodule", """
+    always @(posedge clk) if (counter == 2 && special_valid) z <= 32'hdeadbeef;
+endmodule
+"""))
+            self.assertIn("Unstable product", self.check_rtl("float_multi", src, tmp, 1))
+            rtl.write_text(original.replace("endmodule", "initial begin repeat (4000) @(posedge clk); $finish; end endmodule"))
+            self.assertIn("incomplete", self.check_rtl("float_multi", src, tmp, 1))
+
     def test_missing_testbench_fails(self):
         original = PERF / "L2/q2/src"
         self.check_rtl("no_such_design", original, original, 3)

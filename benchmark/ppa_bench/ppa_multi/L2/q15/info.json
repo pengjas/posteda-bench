@@ -2,8 +2,8 @@
     "target_effective_period": 511,
     "target_power": 0.019,
     "target_area": 2534,
-    "initial_power": 0.0219,
-    "initial_effective_period": 726.97,
-    "initial_area": 2532.71,
+    "initial_power": 0.0278,
+    "initial_effective_period": 748.98,
+    "initial_area": 2812.39,
     "num_iterations": 2
 }

@@ -1,6 +1,8 @@
 The design has completed the OpenROAD flow, but area is not met.
 
-Current area: 1060.41 um^2
+Current area: 1174.78 um^2
 Target area: <= 1005 um^2
 
 Analyze any available files and optimize the design configuration or timing constraints in `config/.mk` and `config/.sdc` or Verilog source code in `src/` to meet the area target. You may reference `FlowVariables.md` for available tuning options.
+
+Preserve the multiplier interface and results, including signed zeros, subnormals, infinities and NaNs. With inputs held constant, the result must settle within 40 clock cycles and stay stable for the next eight. Both RTL and the synthesized netlist are checked.
